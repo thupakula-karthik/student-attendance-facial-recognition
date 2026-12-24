@@ -1,2 +1,1 @@
-
-window.API_BASE = "http://127.0.0.1:5000";
+window.API_BASE = "https://student-attendance-backend-xt9e.onrender.com";
