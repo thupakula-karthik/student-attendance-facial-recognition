@@ -8,182 +8,293 @@ let stream = null;
 let timer = null;
 let busy = false;
 
-async function api(path, opts = {}) {
-    opts.headers = {
-        ...(opts.headers || {}),
+function escapeHTML(value) {
+    return String(value ?? '').replace(/[&<>"']/g, char => ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;'
+    })[char]);
+}
+
+function formObj(form) {
+    return Object.fromEntries(new FormData(form).entries());
+}
+
+function msg(element, text, isError = false) {
+    if (!element) return;
+    element.textContent = text;
+    element.className = isError ? 'msg error' : 'msg';
+}
+
+async function api(path, options = {}) {
+    const headers = {
+        ...(options.headers || {}),
         ...(token ? { Authorization: 'Bearer ' + token } : {})
     };
 
-    const r = await fetch(API_BASE + path, opts);
-    const ct = r.headers.get('content-type') || '';
+    const response = await fetch(API_BASE + path, {
+        ...options,
+        headers
+    });
 
-    if (!r.ok) {
-        const d = ct.includes('json') ? await r.json() : {};
-        throw Error(d.error || 'Request failed');
+    const contentType = response.headers.get('content-type') || '';
+    const data = contentType.includes('application/json')
+        ? await response.json()
+        : null;
+
+    if (!response.ok) {
+        throw Error(data?.error || data?.message || 'Request failed.');
     }
 
-    return ct.includes('json') ? r.json() : r.blob();
+    return data !== null ? data : response.blob();
 }
 
-function formObj(f) {
-    return Object.fromEntries(new FormData(f).entries());
+// Load registered branches into the selector.
+async function loadBranches() {
+    const select = $('#branch');
+    select.innerHTML = '<option value="">Loading branches...</option>';
+
+    const data = await api('/teacher/branches');
+    const branches = data.branches || [];
+
+    if (!branches.length) {
+        select.innerHTML = '<option value="">No registered branches found</option>';
+        return;
+    }
+
+    select.innerHTML =
+        '<option value="">Select branch</option>' +
+        branches.map(branch => `
+            <option value="${escapeHTML(branch)}">${escapeHTML(branch)}</option>
+        `).join('');
 }
 
-function msg(el, t, isError = false) {
-    el.innerHTML = `<div class="msg ${isError ? 'error' : ''}">${t}</div>`;
-}
-
+// Load dashboard and sessions.
 async function load() {
     $('#login').classList.add('hidden');
     $('#dashboard').classList.remove('hidden');
     $('#logout').classList.remove('hidden');
-
     $('#teacherName').textContent = teacherName;
 
-    const d = await api('/teacher/sessions');
+    await loadBranches();
 
-    $('#sessions').innerHTML = d.sessions.length
-        ? d.sessions.map(s => `
-            <div class="session">
-                <div>
-                    <b>${s.subject}</b><br>
-                    <small>${s.session_date} · ${s.session_time}</small>
-                </div>
-                <button data-id="${s.id}" data-name="${s.subject}"
-                    style="width:auto">Open scanner</button>
+    const data = await api('/teacher/sessions');
+    renderSessions(data.sessions || []);
+}
+
+function renderSessions(sessions) {
+    if (!sessions.length) {
+        $('#sessions').innerHTML =
+            '<p class="muted">No class sessions created yet.</p>';
+        return;
+    }
+
+    $('#sessions').innerHTML = sessions.map(session => `
+        <div class="session">
+            <div>
+                <b>${escapeHTML(session.subject)}</b><br>
+                <small>
+                    Branch: ${escapeHTML(session.branch || '-')}
+                    · Year: ${escapeHTML(session.study_year || '-')}
+                    <br>
+                    ${escapeHTML(session.session_date)}
+                    · ${escapeHTML(session.session_time)}
+                </small>
             </div>
-        `).join('')
-        : '<p class="muted">No class sessions created yet.</p>';
+            <button type="button"
+                data-session-id="${Number(session.id)}"
+                style="width:auto">
+                Open scanner
+            </button>
+        </div>
+    `).join('');
 
-    document.querySelectorAll('[data-id]').forEach(b => {
-        b.onclick = () => openSession(
-            Number(b.dataset.id),
-            b.dataset.name
-        );
+    document.querySelectorAll('[data-session-id]').forEach(button => {
+        button.addEventListener('click', () => {
+            const session = sessions.find(
+                item => Number(item.id) === Number(button.dataset.sessionId)
+            );
+
+            if (session) {
+                openSession(session).catch(error => {
+                    msg($('#scanMsg'), error.message, true);
+                });
+            }
+        });
     });
 }
 
-async function openSession(id, name) {
+// Open selected session.
+async function openSession(session) {
     stopCamera();
-    activeId = id;
+    activeId = Number(session.id);
 
     $('#scanner').classList.remove('hidden');
     $('#activeSession').textContent =
-        `Selected session: ${name} (#${id})`;
+        `Subject: ${session.subject} | Branch: ${session.branch} | Year: ${session.study_year} | Session: #${session.id}`;
+
+    $('#scanMsg').textContent = 'Loading class attendance...';
 
     await refreshAttendance();
-
     $('#scanner').scrollIntoView({ behavior: 'smooth' });
 }
 
+// Load only the students belonging to the selected session.
 async function refreshAttendance() {
     if (!activeId) return;
 
-    const d = await api(
-        `/teacher/sessions/${activeId}/attendance`
-    );
+    const data = await api(`/teacher/sessions/${activeId}/attendance`);
+    const records = data.attendance || [];
 
-    $('#attendance').innerHTML =
-        '<table><tr><th>Student ID</th><th>Name</th><th>Status</th></tr>' +
-        d.attendance.map(a => `
-            <tr>
-                <td>${a.student_id}</td>
-                <td>${a.name}</td>
-                <td>${a.status}</td>
-            </tr>
-        `).join('') +
-        '</table>';
+    const present = records.filter(
+        item => item.status === 'Present'
+    ).length;
+
+    const absent = records.filter(
+        item => item.status === 'Absent'
+    ).length;
+
+    $('#attendance').innerHTML = `
+        <p>
+            <b>Present:</b> ${present}
+            &nbsp; | &nbsp;
+            <b>Absent:</b> ${absent}
+            &nbsp; | &nbsp;
+            <b>Total:</b> ${records.length}
+            &nbsp; | &nbsp;
+            <b>Remaining:</b> ${Math.max(0, records.length - present - absent)}
+        </p>
+
+        ${records.length ? `
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Student ID</th>
+                            <th>Name</th>
+                            <th>Status</th>
+                            <th>Marked At</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        ${records.map(item => `
+                            <tr>
+                                <td>${escapeHTML(item.student_id)}</td>
+                                <td>${escapeHTML(item.name)}</td>
+                                <td>${escapeHTML(item.status)}</td>
+                                <td>${escapeHTML(item.marked_at || '-')}</td>
+                            </tr>
+                        `).join('')}
+                    </tbody>
+                </table>
+            </div>
+        ` : '<p class="muted">No students are registered in this branch and year.</p>'}
+    `;
 }
 
-// Teacher login
-$('#loginForm').onsubmit = async e => {
-    e.preventDefault();
+// Login.
+$('#loginForm').addEventListener('submit', async event => {
+    event.preventDefault();
 
     try {
-        const r = await fetch(API_BASE + '/auth/login', {
+        const response = await fetch(API_BASE + '/auth/login', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-                ...formObj(e.target),
+                ...formObj(event.target),
                 role: 'teacher'
             })
         });
 
-        const d = await r.json();
+        const data = await response.json();
 
-        if (!r.ok) throw Error(d.error || 'Login failed');
+        if (!response.ok) {
+            throw Error(data.error || 'Login failed.');
+        }
 
-        token = d.token;
-        teacherName = d.name;
+        token = data.token;
+        teacherName = data.name;
 
         localStorage.setItem('teacher_token', token);
         localStorage.setItem('teacher_name', teacherName);
 
+        msg($('#loginMsg'), '');
         await load();
 
-    } catch (x) {
-        msg($('#loginMsg'), x.message, true);
+    } catch (error) {
+        msg($('#loginMsg'), error.message, true);
     }
-};
+});
 
-// Logout
-$('#logout').onclick = () => {
+// Logout.
+$('#logout').addEventListener('click', () => {
     stopCamera();
-
     localStorage.removeItem('teacher_token');
     localStorage.removeItem('teacher_name');
 
+    token = '';
+    teacherName = '';
+    activeId = null;
     location.reload();
-};
+});
 
-// Create class session
-$('#sessionForm').onsubmit = async e => {
-    e.preventDefault();
+// Create session with Branch and Year.
+$('#sessionForm').addEventListener('submit', async event => {
+    event.preventDefault();
 
     try {
-        const d = await api('/teacher/sessions', {
+        const details = formObj(event.target);
+
+        if (!details.branch || !details.study_year) {
+            throw Error('Select both branch and year.');
+        }
+
+        const data = await api('/teacher/sessions', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(formObj(e.target))
+            body: JSON.stringify(details)
         });
 
-        msg($('#sessionMsg'), d.message);
-        e.target.reset();
+        msg($('#sessionMsg'), data.message || 'Class session created.');
+        event.target.reset();
 
         await load();
 
-    } catch (x) {
-        msg($('#sessionMsg'), x.message, true);
+    } catch (error) {
+        msg($('#sessionMsg'), error.message, true);
     }
-};
+});
 
-// Change password
-$('#passwordForm').onsubmit = async e => {
-    e.preventDefault();
+// Change password.
+$('#passwordForm').addEventListener('submit', async event => {
+    event.preventDefault();
 
     try {
-        const d = await api('/auth/change-password', {
+        const data = await api('/auth/change-password', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(formObj(e.target))
+            body: JSON.stringify(formObj(event.target))
         });
 
-        msg($('#passwordMsg'), d.message);
-        e.target.reset();
+        msg($('#passwordMsg'), data.message || 'Password changed.');
+        event.target.reset();
 
-    } catch (x) {
-        msg($('#passwordMsg'), x.message, true);
+    } catch (error) {
+        msg($('#passwordMsg'), error.message, true);
     }
-};
+});
 
-// Start classroom camera
-$('#startCamera').onclick = async () => {
+// Start camera.
+$('#startCamera').addEventListener('click', async () => {
     try {
-        if (!activeId) {
-            throw Error('Select a class session first.');
-        }
-
+        if (!activeId) throw Error('Select a class session first.');
         if (stream) return;
+
+        if (!navigator.mediaDevices?.getUserMedia) {
+            throw Error('Camera access is not available in this browser.');
+        }
 
         stream = await navigator.mediaDevices.getUserMedia({
             video: {
@@ -200,189 +311,196 @@ $('#startCamera').onclick = async () => {
         $('#scanMsg').textContent =
             'Camera started. Scanning every 2.2 seconds.';
 
-        scanFrame();
-        timer = setInterval(scanFrame, 2200);
+        await scanFrame();
+        if (stream) timer = setInterval(scanFrame, 2200);
 
-    } catch (x) {
+    } catch (error) {
         stopCamera();
-        msg($('#scanMsg'), x.message, true);
+        msg($('#scanMsg'), error.message, true);
     }
-};
+});
 
-// Scan all faces in classroom
+// Scan all detected faces.
 async function scanFrame() {
     if (!stream || busy || !activeId) return;
 
-    const v = $('#video');
-    const c = $('#canvas');
+    const video = $('#video');
+    const canvas = $('#canvas');
 
-    if (!v.videoWidth) return;
+    if (!video.videoWidth || !video.videoHeight) return;
 
     busy = true;
 
     try {
-        c.width = v.videoWidth;
-        c.height = v.videoHeight;
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
 
-        c.getContext('2d').drawImage(v, 0, 0);
+        canvas.getContext('2d').drawImage(video, 0, 0);
 
         const blob = await new Promise(resolve => {
-            c.toBlob(resolve, 'image/jpeg', 0.82);
+            canvas.toBlob(resolve, 'image/jpeg', 0.82);
         });
 
-        if (!blob) {
-            throw Error('Could not capture camera image.');
-        }
+        if (!blob) throw Error('Could not capture camera image.');
 
-        const fd = new FormData();
-        fd.append('image', blob, 'classroom.jpg');
+        const formData = new FormData();
+        formData.append('image', blob, 'classroom.jpg');
 
-        const d = await api(
+        const data = await api(
             `/teacher/sessions/${activeId}/recognize`,
-            {
-                method: 'POST',
-                body: fd
-            }
+            { method: 'POST', body: formData }
         );
 
-        if (d.status !== 'ok') {
-            throw Error(d.message || 'Recognition failed.');
+        if (data.status !== 'ok') {
+            throw Error(data.message || 'Recognition failed.');
         }
 
         const messages = [];
 
-        for (const r of (d.results || [])) {
-            if (r.status === 'present') {
-                messages.push(
-                    `PRESENT: ${r.name} (${r.student_id})`
-                );
-            } else if (r.status === 'already_marked') {
-                messages.push(
-                    `ALREADY PRESENT: ${r.name} (${r.student_id})`
-                );
-            } else if (r.status === 'unknown') {
+        for (const result of (data.results || [])) {
+            if (result.status === 'present') {
+                messages.push(`PRESENT: ${result.name} (${result.student_id})`);
+            } else if (result.status === 'already_marked') {
+                messages.push(`ALREADY PRESENT: ${result.name} (${result.student_id})`);
+            } else if (result.status === 'already_absent') {
+                messages.push(`ALREADY ABSENT: ${result.name} (${result.student_id})`);
+            } else if (result.status === 'unknown') {
                 messages.push('Unknown face - not marked.');
-            } else if (r.status === 'uncertain') {
+            } else if (result.status === 'uncertain') {
                 messages.push('Uncertain face match - not marked.');
-            } else if (r.status === 'face_processing_error') {
+            } else if (result.status === 'face_processing_error') {
                 messages.push('A face could not be processed.');
             }
         }
 
-        if (d.detected_faces === 0) {
+        if (data.detected_faces === 0) {
             messages.push('No faces detected in this frame.');
         }
 
-        messages.push(`Detected faces: ${d.detected_faces}`);
-        messages.push(`Present: ${d.present_students}/${d.total_students}`);
-        messages.push(`Students remaining: ${d.remaining_students}`);
+        messages.push(`Detected faces: ${data.detected_faces ?? 0}`);
+        messages.push(
+            `Present: ${data.present_students ?? 0}/${data.total_students ?? 0}`
+        );
+        messages.push(
+            `Students remaining: ${data.remaining_students ?? 0}`
+        );
 
         $('#scanMsg').textContent = messages.join('\n');
 
         await refreshAttendance();
 
-        if (
-            d.total_students > 0 &&
-            d.remaining_students === 0
-        ) {
+        if (data.total_students > 0 && data.remaining_students === 0) {
             stopCamera();
-
             $('#scanMsg').textContent =
-                'All registered students are marked Present. Camera stopped.';
+                'All students in this branch and year are marked Present. Camera stopped.';
         }
 
-    } catch (x) {
-        $('#scanMsg').textContent = x.message;
+    } catch (error) {
+        $('#scanMsg').textContent = error.message;
 
     } finally {
         busy = false;
     }
 }
 
-// Stop camera
+// Stop camera.
 function stopCamera() {
     if (timer) {
         clearInterval(timer);
+        timer = null;
     }
-
-    timer = null;
 
     if (stream) {
-        stream.getTracks().forEach(t => t.stop());
+        stream.getTracks().forEach(track => track.stop());
+        stream = null;
     }
 
-    stream = null;
-
     if ($('#video')) {
+        $('#video').pause();
         $('#video').srcObject = null;
     }
 }
 
-$('#stopCamera').onclick = stopCamera;
+$('#stopCamera').addEventListener('click', stopCamera);
 
-// Refresh attendance
-$('#refreshAttendance').onclick = () => {
-    refreshAttendance().catch(x => {
-        msg($('#scanMsg'), x.message, true);
-    });
-};
+// Refresh attendance.
+$('#refreshAttendance').addEventListener('click', async () => {
+    try {
+        await refreshAttendance();
+    } catch (error) {
+        msg($('#scanMsg'), error.message, true);
+    }
+});
 
-// Mark remaining students Absent
-$('#markAbsent').onclick = async () => {
-    if (!activeId) return;
+// Mark remaining students Absent.
+$('#markAbsent').addEventListener('click', async () => {
+    if (!activeId) {
+        msg($('#scanMsg'), 'Select a class session first.', true);
+        return;
+    }
 
     if (!confirm(
         'Mark every student without a Present record as Absent for this session?'
     )) return;
 
     try {
-        const d = await api(
+        stopCamera();
+
+        const data = await api(
             `/teacher/sessions/${activeId}/mark-remaining-absent`,
             { method: 'POST' }
         );
 
-        msg($('#scanMsg'), d.message);
-        await refreshAttendance();
-
-    } catch (x) {
-        msg($('#scanMsg'), x.message, true);
-    }
-};
-
-// Download Excel attendance report
-$('#export').onclick = async () => {
-    try {
-        if (!activeId) {
-            throw Error('Select a class session first.');
-        }
-
-        const blob = await api(
-            `/teacher/sessions/${activeId}/export`
+        msg(
+            $('#scanMsg'),
+            `${data.message || 'Remaining students marked Absent.'} (${data.inserted ?? 0} students)`
         );
 
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
+        await refreshAttendance();
 
-        a.href = url;
-        a.download = `attendance_session_${activeId}.xlsx`;
-        a.click();
-
-        URL.revokeObjectURL(url);
-
-    } catch (x) {
-        msg($('#scanMsg'), x.message, true);
+    } catch (error) {
+        msg($('#scanMsg'), error.message, true);
     }
-};
+});
 
-// Restore teacher login session
+// Download Excel report.
+$('#export').addEventListener('click', async () => {
+    try {
+        if (!activeId) throw Error('Select a class session first.');
+
+        const blob = await api(`/teacher/sessions/${activeId}/export`);
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+
+        link.href = url;
+        link.download = `attendance_session_${activeId}.xlsx`;
+
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+    } catch (error) {
+        msg($('#scanMsg'), error.message, true);
+    }
+});
+
+// Restore login.
 if (token) {
-    load().catch(x => {
+    load().catch(error => {
+        stopCamera();
+
         localStorage.removeItem('teacher_token');
         localStorage.removeItem('teacher_name');
 
         token = '';
+        teacherName = '';
 
         $('#login').classList.remove('hidden');
-        msg($('#loginMsg'), x.message, true);
+        $('#dashboard').classList.add('hidden');
+        $('#logout').classList.add('hidden');
+
+        msg($('#loginMsg'), error.message, true);
     });
 }

@@ -1,11 +1,583 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Management Portal</title><link rel="stylesheet" href="style.css"></head><body>
-<header class="top"><h1>Student Attendance · Management</h1><button id="logout" class="secondary hidden" style="width:auto">Logout</button></header>
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <title>Management Portal | Student Attendance</title>
+
+    <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+
+<header class="top">
+    <div>
+        <h1>Student Attendance · Management</h1>
+        <p>Administration and Attendance Monitoring</p>
+    </div>
+
+    <button id="logout" class="secondary hidden"
+            style="width:auto">
+        Logout
+    </button>
+</header>
+
 <main class="wrap">
-<section id="login" class="panel" style="max-width:440px;margin:55px auto"><h2>Management Login</h2><p class="muted">Sign in to manage students, teachers and parent accounts.</p><form id="loginForm"><div class="field"><label>Username</label><input name="username" value="manager" required></div><div class="field"><label>Password</label><input name="password" type="password" required></div><button>Login</button></form><div id="loginMsg"></div></section>
-<section id="dashboard" class="hidden"><div class="grid" id="stats"></div>
-<section class="panel"><h2>Register student and face samples</h2><form id="studentForm"><div class="grid"><div class="field"><label>Student ID</label><input name="student_id" required></div><div class="field"><label>Student name</label><input name="name" required></div><div class="field"><label>Department</label><input name="department" required></div><div class="field"><label>Parent account</label><select name="parent_id" id="parentSelect"><option value="">No parent linked yet</option></select></div></div><p class="muted">Capture 2–5 clear samples of the registered student's face. Only one person should be visible.</p><video id="video" autoplay playsinline></video><canvas id="canvas" class="hidden"></canvas><div class="row"><button type="button" id="startCamera">Start camera</button><button type="button" id="capture" class="secondary">Capture face sample</button></div><p id="sampleCount">0 samples captured</p><button>Register student</button></form><div id="studentMsg"></div></section>
-<div class="grid"><section class="panel"><h2>Create teacher login</h2><form id="teacherForm"><div class="field"><label>Name</label><input name="name" required></div><div class="field"><label>Department</label><input name="department" required></div><div class="field"><label>Username</label><input name="username" required></div><div class="field"><label>Temporary password (8+ characters)</label><input name="password" type="password" minlength="8" required></div><button>Create teacher</button></form><div id="teacherMsg"></div></section>
-<section class="panel"><h2>Create parent login</h2><form id="parentForm"><div class="field"><label>Parent name</label><input name="name" required></div><div class="field"><label>Username</label><input name="username" required></div><div class="field"><label>Mobile number (with country code for SMS)</label><input name="mobile" placeholder="+91..." required></div><div class="field"><label>Temporary password (8+ characters)</label><input name="password" type="password" minlength="8" required></div><button>Create parent</button></form><div id="parentMsg"></div></section></div>
-<section class="panel"><h2>Registered students</h2><div id="students"></div></section><section class="panel"><h2>Teacher accounts</h2><div id="teachers"></div></section><section class="panel"><h2>Parent accounts</h2><div id="parents"></div></section>
-<section class="panel"><h2>Change management password</h2><form id="passwordForm" class="row"><input name="old_password" type="password" placeholder="Current password" required><input name="new_password" type="password" minlength="8" placeholder="New password (8+ characters)" required><button>Change password</button></form><div id="passwordMsg"></div></section>
-</section></main><script src="config.js"></script><script src="app.js"></script></body></html>
+
+<!-- ================= LOGIN ================= -->
+
+<section id="login" class="panel login-panel">
+
+    <h2>Management Login</h2>
+
+    <p class="muted">
+        Sign in to manage students, teachers and parent accounts.
+    </p>
+
+    <form id="loginForm">
+
+        <div class="field">
+            <label>Username</label>
+            <input name="username" value="manager" required>
+        </div>
+
+        <div class="field">
+            <label>Password</label>
+            <input name="password" type="password" required>
+        </div>
+
+        <button type="submit">Login</button>
+
+    </form>
+
+    <div id="loginMsg"></div>
+
+</section>
+
+
+<!-- ================= DASHBOARD ================= -->
+
+<section id="dashboard" class="hidden">
+
+    <div class="grid" id="stats"></div>
+
+
+    <!-- ================= NAVIGATION ================= -->
+
+    <section class="panel">
+
+        <h2>Management Dashboard</h2>
+
+        <p class="muted">
+            Select a section to manage the attendance system.
+        </p>
+
+        <div class="row management-nav">
+
+            <button type="button" data-view="registration">
+                Student Registration
+            </button>
+
+            <button type="button"
+                    data-view="attendance"
+                    class="secondary">
+                Student Attendance
+            </button>
+
+            <button type="button"
+                    data-view="teachers"
+                    class="secondary">
+                Teachers
+            </button>
+
+            <button type="button"
+                    data-view="parents"
+                    class="secondary">
+                Parents
+            </button>
+
+            <button type="button"
+                    data-view="reports"
+                    class="secondary">
+                Reports
+            </button>
+
+            <button type="button"
+                    data-view="alerts"
+                    class="secondary">
+                Absence Alerts
+            </button>
+
+        </div>
+
+    </section>
+
+
+    <!-- ================= BREADCRUMBS ================= -->
+
+    <section class="panel">
+
+        <nav id="breadcrumbs" aria-label="Breadcrumb">
+            <span>Management</span>
+        </nav>
+
+    </section>
+
+
+    <!-- ================================================= -->
+    <!-- TAB 1: STUDENT REGISTRATION                       -->
+    <!-- ================================================= -->
+
+    <section data-section="registration" id="registrationSection">
+
+        <section class="panel" id="studentRegistration">
+
+            <h2>Student Registration</h2>
+
+            <form id="studentForm">
+
+                <h3>Student Details</h3>
+
+                <div class="grid">
+
+                    <div class="field">
+                        <label>Student Roll Number / ID</label>
+                        <input name="student_id" required>
+                    </div>
+
+                    <div class="field">
+                        <label>Student Name</label>
+                        <input name="name" required>
+                    </div>
+
+                    <div class="field">
+                        <label>Branch</label>
+                        <input name="branch"
+                               placeholder="Example: ECE"
+                               required>
+                    </div>
+
+                    <div class="field">
+                        <label>Year</label>
+
+                        <select name="study_year" required>
+                            <option value="">Select year</option>
+                            <option value="1">1st Year</option>
+                            <option value="2">2nd Year</option>
+                            <option value="3">3rd Year</option>
+                            <option value="4">4th Year</option>
+                        </select>
+                    </div>
+
+                    <div class="field">
+                        <label>Section</label>
+                        <input name="section"
+                               placeholder="Example: A"
+                               required>
+                    </div>
+
+                    <div class="field">
+                        <label>Student Mobile</label>
+                        <input name="student_mobile" type="tel">
+                    </div>
+
+                </div>
+
+
+                <h3>Parent Details and Login Account</h3>
+
+                <p class="muted">
+                    Enter the parent details here. A parent account
+                    will be created or linked during registration.
+                </p>
+
+                <div class="grid">
+
+                    <div class="field">
+                        <label>Parent Name</label>
+                        <input name="parent_name" required>
+                    </div>
+
+                    <div class="field">
+                        <label>Parent Mobile</label>
+                        <input name="parent_mobile"
+                               type="tel"
+                               required>
+                    </div>
+
+                    <div class="field">
+                        <label>Parent User ID</label>
+                        <input name="parent_username" required>
+                    </div>
+
+                    <div class="field">
+                        <label>Parent Temporary Password</label>
+                        <input name="parent_password"
+                               type="password"
+                               minlength="8"
+                               required>
+                    </div>
+
+                </div>
+
+
+                <h3>Student Face Registration</h3>
+
+                <p class="muted">
+                    Capture 2–5 clear face samples of the student.
+                    Only one person should be visible in each sample.
+                </p>
+
+                <video id="video" autoplay playsinline></video>
+
+                <canvas id="canvas" class="hidden"></canvas>
+
+                <div class="row">
+
+                    <button type="button" id="startCamera">
+                        Start Camera
+                    </button>
+
+                    <button type="button"
+                            id="capture"
+                            class="secondary">
+                        Capture Face Sample
+                    </button>
+
+                </div>
+
+                <p id="sampleCount">0 samples captured</p>
+
+                <button type="submit">
+                    Register Student and Parent Account
+                </button>
+
+            </form>
+
+            <div id="studentMsg"></div>
+
+        </section>
+
+    </section>
+
+
+    <!-- ================================================= -->
+    <!-- TAB 2: STUDENT ATTENDANCE                         -->
+    <!-- ================================================= -->
+
+    <section data-section="attendance"
+             id="attendanceSection"
+             class="hidden">
+
+        <section class="panel">
+
+            <h2>Student Attendance Management</h2>
+
+            <p class="muted">
+                View registered students and their attendance records.
+            </p>
+
+            <div class="grid">
+
+                <div class="field">
+                    <label>Branch</label>
+
+                    <select id="branchFilter">
+                        <option value="">All Branches</option>
+                    </select>
+                </div>
+
+                <div class="field">
+                    <label>Year</label>
+
+                    <select id="yearFilter">
+                        <option value="">All Years</option>
+                        <option value="1">1st Year</option>
+                        <option value="2">2nd Year</option>
+                        <option value="3">3rd Year</option>
+                        <option value="4">4th Year</option>
+                    </select>
+                </div>
+
+                <div class="field">
+                    <label>Section</label>
+
+                    <select id="sectionFilter">
+                        <option value="">All Sections</option>
+                    </select>
+                </div>
+
+                <div class="field">
+                    <label>Search Student</label>
+
+                    <input id="studentSearch"
+                           placeholder="Search by roll number or name">
+                </div>
+
+            </div>
+
+            <h3>Student Records</h3>
+
+            <div id="students"></div>
+
+        </section>
+
+
+        <section class="panel">
+
+            <h2>Attendance Summary</h2>
+
+            <p class="muted">
+                Attendance percentages and date-wise attendance
+                will be displayed here after the attendance
+                reporting API is connected.
+            </p>
+
+            <div id="attendanceSummary"></div>
+
+        </section>
+
+
+        <!-- INDIVIDUAL STUDENT PROFILE -->
+
+        <section class="panel hidden" id="studentProfile">
+
+            <div class="row">
+
+                <h2>Student Profile</h2>
+
+                <button type="button"
+                        id="backToStudents"
+                        class="secondary">
+                    Back to Students
+                </button>
+
+            </div>
+
+            <div id="studentProfileDetails"></div>
+
+            <div class="row">
+
+                <button type="button" id="exportStudentExcel">
+                    Export Excel
+                </button>
+
+                <button type="button"
+                        id="exportStudentPDF"
+                        class="secondary">
+                    Export PDF
+                </button>
+
+            </div>
+
+            <h3>Attendance History</h3>
+
+            <div id="studentAttendanceHistory"></div>
+
+        </section>
+
+    </section>
+
+
+    <!-- ================================================= -->
+    <!-- TAB 3: TEACHERS                                   -->
+    <!-- ================================================= -->
+
+    <section data-section="teachers"
+             id="teachersSection"
+             class="hidden">
+
+        <section class="panel" id="teacherRegistration">
+
+            <h2>Teacher Registration</h2>
+
+            <form id="teacherForm">
+
+                <div class="grid">
+
+                    <div class="field">
+                        <label>Teacher Name</label>
+                        <input name="name" required>
+                    </div>
+
+                    <div class="field">
+                        <label>Subject</label>
+                        <input name="subject" required>
+                    </div>
+
+                    <div class="field">
+                        <label>Assigned Branch</label>
+                        <input name="assigned_branch"
+                               placeholder="Example: ECE"
+                               required>
+                    </div>
+
+                    <div class="field">
+                        <label>Department</label>
+                        <input name="department" required>
+                    </div>
+
+                    <div class="field">
+                        <label>Teacher Mobile</label>
+                        <input name="mobile"
+                               type="tel"
+                               required>
+                    </div>
+
+                    <div class="field">
+                        <label>Teacher User ID</label>
+                        <input name="username" required>
+                    </div>
+
+                    <div class="field">
+                        <label>Temporary Password</label>
+                        <input name="password"
+                               type="password"
+                               minlength="8"
+                               required>
+                    </div>
+
+                </div>
+
+                <button type="submit">Register Teacher</button>
+
+            </form>
+
+            <div id="teacherMsg"></div>
+
+        </section>
+
+
+        <section class="panel" id="teacherDirectory">
+
+            <h2>Registered Teachers</h2>
+
+            <div id="teachers"></div>
+
+        </section>
+
+    </section>
+
+
+    <!-- ================================================= -->
+    <!-- TAB 4: PARENTS                                    -->
+    <!-- ================================================= -->
+
+    <section data-section="parents"
+             id="parentsSection"
+             class="hidden">
+
+        <section class="panel" id="parentDirectory">
+
+            <h2>Registered Parents</h2>
+
+            <p class="muted">
+                Parent accounts created during student registration.
+            </p>
+
+            <div id="parents"></div>
+
+        </section>
+
+    </section>
+
+
+    <!-- ================================================= -->
+    <!-- TAB 5: REPORTS                                    -->
+    <!-- ================================================= -->
+
+    <section data-section="reports"
+             id="reportsSection"
+             class="hidden">
+
+        <section class="panel" id="branchReports">
+
+            <h2>Branch and Year Reports</h2>
+
+            <div id="branchYearRecords"></div>
+
+            <div class="row">
+
+                <button type="button" id="exportBranchExcel">
+                    Export Excel
+                </button>
+
+                <button type="button"
+                        id="exportBranchPDF"
+                        class="secondary">
+                    Export PDF
+                </button>
+
+            </div>
+
+        </section>
+
+    </section>
+
+
+    <!-- ================================================= -->
+    <!-- TAB 6: ABSENCE ALERTS                             -->
+    <!-- ================================================= -->
+
+    <section data-section="alerts"
+             id="alertsSection"
+             class="hidden">
+
+        <section class="panel" id="absenceAlerts">
+
+            <h2>Three Consecutive Absence Alerts</h2>
+
+            <p class="muted">
+                Students absent for three consecutive scheduled
+                class days.
+            </p>
+
+            <div id="alerts"></div>
+
+        </section>
+
+    </section>
+
+
+    <!-- ================================================= -->
+    <!-- CHANGE PASSWORD                                  -->
+    <!-- ================================================= -->
+
+    <section class="panel" id="passwordSection">
+
+        <h2>Change Management Password</h2>
+
+        <form id="passwordForm" class="row">
+
+            <input name="old_password"
+                   type="password"
+                   placeholder="Current password"
+                   required>
+
+            <input name="new_password"
+                   type="password"
+                   minlength="8"
+                   placeholder="New password (8+ characters)"
+                   required>
+
+            <button type="submit">
+                Change Password
+            </button>
+
+        </form>
+
+        <div id="passwordMsg"></div>
+
+    </section>
+
+</section>
+
+</main>
+
+<script src="config.js"></script>
+<script src="app.js"></script>
+
+</body>
+</html>

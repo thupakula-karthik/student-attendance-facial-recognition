@@ -45,9 +45,9 @@ _recognizer = None
 _schema_ready = False
 
 
-# ---------------------------------------------------------
+# =========================================================
 # DATABASE
-# ---------------------------------------------------------
+# =========================================================
 
 def db_connect():
     if not DATABASE_URL:
@@ -148,11 +148,56 @@ def ensure_schema():
                 UNIQUE(parent_id, student_id, month_key)
             );
 
+            ALTER TABLE students
+                ADD COLUMN IF NOT EXISTS branch TEXT;
+
+            ALTER TABLE students
+                ADD COLUMN IF NOT EXISTS study_year TEXT;
+
+            ALTER TABLE students
+                ADD COLUMN IF NOT EXISTS section TEXT;
+
+            ALTER TABLE students
+                ADD COLUMN IF NOT EXISTS student_mobile TEXT;
+
+            ALTER TABLE teachers
+                ADD COLUMN IF NOT EXISTS mobile TEXT;
+
+            ALTER TABLE teachers
+                ADD COLUMN IF NOT EXISTS assigned_branch TEXT;
+
+            ALTER TABLE teachers
+                ADD COLUMN IF NOT EXISTS subject TEXT;
+
+            ALTER TABLE class_sessions
+                ADD COLUMN IF NOT EXISTS branch TEXT;
+
+            -- New column required for Branch + Year session filtering.
+            ALTER TABLE class_sessions
+                ADD COLUMN IF NOT EXISTS study_year TEXT;
+
+            UPDATE students
+            SET branch = department
+            WHERE branch IS NULL OR TRIM(branch) = '';
+
+            UPDATE teachers
+            SET assigned_branch = department
+            WHERE assigned_branch IS NULL OR TRIM(assigned_branch) = '';
+
             CREATE INDEX IF NOT EXISTS idx_sessions_date
             ON class_sessions(session_date);
 
             CREATE INDEX IF NOT EXISTS idx_attendance_student
             ON attendance_records(student_id);
+
+            CREATE INDEX IF NOT EXISTS idx_students_branch_year
+            ON students(branch, study_year);
+
+            CREATE INDEX IF NOT EXISTS idx_students_parent
+            ON students(parent_id);
+
+            CREATE INDEX IF NOT EXISTS idx_sessions_branch_year
+            ON class_sessions(branch, study_year);
             """)
 
             manager_user = os.getenv("MANAGEMENT_USERNAME", "manager")
@@ -201,9 +246,9 @@ def options(path=None):
     return make_response("", 204)
 
 
-# ---------------------------------------------------------
+# =========================================================
 # AUTHENTICATION
-# ---------------------------------------------------------
+# =========================================================
 
 def issue_token(user_id, role, name):
     if not JWT_SECRET:
@@ -242,10 +287,8 @@ def current_user():
 
 def roles_required(*roles):
     def decorator(fn):
-
         @wraps(fn)
         def wrapper(*args, **kwargs):
-
             user = current_user()
 
             if not user:
@@ -257,11 +300,9 @@ def roles_required(*roles):
                 ), 403
 
             request.user = user
-
             return fn(*args, **kwargs)
 
         return wrapper
-
     return decorator
 
 
@@ -298,12 +339,10 @@ def login():
         return json_error("Unknown portal role.")
 
     display_column = "name" if role != "management" else "username"
-
     active_condition = " AND active=TRUE" if role == "teacher" else ""
 
     with db() as conn:
         with conn.cursor() as cur:
-
             cur.execute(
                 f"""
                 SELECT id, username, password_hash,
@@ -314,7 +353,6 @@ def login():
                 """,
                 (username,)
             )
-
             row = cur.fetchone()
 
     if not row or not check_password_hash(row["password_hash"], password):
@@ -356,19 +394,14 @@ def change_password():
 
     with db() as conn:
         with conn.cursor() as cur:
-
             cur.execute(
                 f"SELECT password_hash FROM {table} WHERE id=%s",
                 (int(user["sub"]),)
             )
-
             row = cur.fetchone()
 
             if not row or not check_password_hash(row["password_hash"], old):
-                return json_error(
-                    "Current password is incorrect.",
-                    401
-                )
+                return json_error("Current password is incorrect.", 401)
 
             cur.execute(
                 f"UPDATE {table} SET password_hash=%s WHERE id=%s",
@@ -381,15 +414,14 @@ def change_password():
     return jsonify(message="Password updated successfully.")
 
 
-# ---------------------------------------------------------
+# =========================================================
 # FACIAL RECOGNITION MODELS
-# ---------------------------------------------------------
+# =========================================================
 
 def face_models():
     global _detector, _recognizer
 
     if _detector is None or _recognizer is None:
-
         if not (
             os.path.exists(DETECTOR_PATH)
             and os.path.exists(RECOGNIZER_PATH)
@@ -416,9 +448,6 @@ def face_models():
     return _detector, _recognizer
 
 
-# Individual student registration:
-# Exactly one face must be visible in each registration image.
-
 def extract_embedding(image_bytes):
     detector, recognizer = face_models()
 
@@ -429,7 +458,6 @@ def extract_embedding(image_bytes):
         raise ValueError("The uploaded image could not be read.")
 
     h, w = image.shape[:2]
-
     detector.setInputSize((w, h))
 
     _, faces = detector.detect(image)
@@ -440,22 +468,20 @@ def extract_embedding(image_bytes):
         )
 
     aligned = recognizer.alignCrop(image, faces[0])
-
     feature = recognizer.feature(aligned).flatten().astype(float)
 
     return feature.tolist()
 
 
-# ---------------------------------------------------------
-# MANAGEMENT PORTAL
-# ---------------------------------------------------------
+# =========================================================
+# MANAGEMENT OVERVIEW
+# =========================================================
 
 @app.get("/management/overview")
 @roles_required("management")
 def management_overview():
     with db() as conn:
         with conn.cursor() as cur:
-
             cur.execute("""
                 SELECT
                     (SELECT COUNT(*) FROM students) students,
@@ -463,22 +489,25 @@ def management_overview():
                     (SELECT COUNT(*) FROM parents) parents,
                     (SELECT COUNT(*) FROM class_sessions) sessions
             """)
-
             return jsonify(cur.fetchone())
 
+
+# =========================================================
+# MANAGEMENT: TEACHERS
+# =========================================================
 
 @app.get("/management/teachers")
 @roles_required("management")
 def list_teachers():
     with db() as conn:
         with conn.cursor() as cur:
-
             cur.execute("""
-                SELECT id, name, department, username, active
+                SELECT
+                    id, name, department, subject,
+                    assigned_branch, mobile, username, active
                 FROM teachers
                 ORDER BY name
             """)
-
             return jsonify(teachers=cur.fetchall())
 
 
@@ -487,30 +516,47 @@ def list_teachers():
 def create_teacher():
     d = request.get_json(silent=True) or {}
 
-    required = [
-        d.get(k)
-        for k in ("name", "department", "username", "password")
-    ]
+    name = (d.get("name") or "").strip()
+    department = (
+        d.get("assigned_branch") or d.get("department") or ""
+    ).strip()
+    assigned_branch = (
+        d.get("assigned_branch") or d.get("department") or ""
+    ).strip()
+    subject = (d.get("subject") or "").strip()
+    mobile = (d.get("mobile") or "").strip()
+    username = (d.get("username") or "").strip()
+    password = d.get("password") or ""
 
-    if not all(required) or len(d["password"]) < 8:
+    if not all([name, department, username, password]):
         return json_error(
-            "Enter name, department, username and a password of at least 8 characters."
+            "Enter teacher name, assigned branch, username and password."
+        )
+
+    if len(password) < 8:
+        return json_error(
+            "Teacher password must contain at least 8 characters."
         )
 
     try:
         with db() as conn:
             with conn.cursor() as cur:
-
                 cur.execute("""
                     INSERT INTO teachers
-                    (name, department, username, password_hash)
-                    VALUES (%s, %s, %s, %s)
+                    (
+                        name, department, subject, assigned_branch,
+                        mobile, username, password_hash
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s)
                     RETURNING id
                 """, (
-                    d["name"].strip(),
-                    d["department"].strip(),
-                    d["username"].strip(),
-                    generate_password_hash(d["password"])
+                    name,
+                    department,
+                    subject,
+                    assigned_branch,
+                    mobile,
+                    username,
+                    generate_password_hash(password)
                 ))
 
                 new_id = cur.fetchone()["id"]
@@ -532,45 +578,40 @@ def create_teacher():
 def update_teacher(teacher_id):
     d = request.get_json(silent=True) or {}
 
+    password = d.get("password")
+    if password and len(password) < 8:
+        return json_error("Password must contain at least 8 characters.")
+
+    assigned_branch = d.get("assigned_branch")
+    department = d.get("department") or assigned_branch
+
+    password_hash = (
+        generate_password_hash(password) if password else None
+    )
+
     with db() as conn:
         with conn.cursor() as cur:
-
-            if d.get("password"):
-
-                if len(d["password"]) < 8:
-                    return json_error(
-                        "Password must contain at least 8 characters."
-                    )
-
-                cur.execute("""
-                    UPDATE teachers
-                    SET name=COALESCE(%s,name),
-                        department=COALESCE(%s,department),
-                        active=COALESCE(%s,active),
-                        password_hash=%s
-                    WHERE id=%s
-                """, (
-                    d.get("name"),
-                    d.get("department"),
-                    d.get("active"),
-                    generate_password_hash(d["password"]),
-                    teacher_id
-                ))
-
-            else:
-
-                cur.execute("""
-                    UPDATE teachers
-                    SET name=COALESCE(%s,name),
-                        department=COALESCE(%s,department),
-                        active=COALESCE(%s,active)
-                    WHERE id=%s
-                """, (
-                    d.get("name"),
-                    d.get("department"),
-                    d.get("active"),
-                    teacher_id
-                ))
+            cur.execute("""
+                UPDATE teachers
+                SET
+                    name=COALESCE(%s, name),
+                    department=COALESCE(%s, department),
+                    subject=COALESCE(%s, subject),
+                    assigned_branch=COALESCE(%s, assigned_branch),
+                    mobile=COALESCE(%s, mobile),
+                    active=COALESCE(%s, active),
+                    password_hash=COALESCE(%s, password_hash)
+                WHERE id=%s
+            """, (
+                d.get("name"),
+                department,
+                d.get("subject"),
+                assigned_branch,
+                d.get("mobile"),
+                d.get("active"),
+                password_hash,
+                teacher_id
+            ))
 
             if cur.rowcount == 0:
                 return json_error("Teacher not found.", 404)
@@ -578,18 +619,24 @@ def update_teacher(teacher_id):
     return jsonify(message="Teacher updated.")
 
 
+# =========================================================
+# MANAGEMENT: PARENTS
+# =========================================================
+
 @app.get("/management/parents")
 @roles_required("management")
 def list_parents():
     with db() as conn:
         with conn.cursor() as cur:
-
             cur.execute("""
-                SELECT id, name, username, mobile
-                FROM parents
-                ORDER BY name
+                SELECT
+                    p.id, p.name, p.username, p.mobile,
+                    COUNT(s.student_id) AS linked_students
+                FROM parents p
+                LEFT JOIN students s ON s.parent_id=p.id
+                GROUP BY p.id, p.name, p.username, p.mobile
+                ORDER BY p.name
             """)
-
             return jsonify(parents=cur.fetchall())
 
 
@@ -598,43 +645,42 @@ def list_parents():
 def create_parent():
     d = request.get_json(silent=True) or {}
 
-    if not all(
-        d.get(k)
-        for k in ("name", "username", "mobile", "password")
-    ) or len(d["password"]) < 8:
+    name = (d.get("name") or "").strip()
+    username = (d.get("username") or "").strip()
+    mobile = (d.get("mobile") or "").strip()
+    password = d.get("password") or ""
 
+    if not all([name, username, mobile, password]):
+        return json_error("Enter all parent details.")
+
+    if len(password) < 8:
         return json_error(
-            "Enter all parent details and a password of at least 8 characters."
+            "Parent password must contain at least 8 characters."
         )
 
     try:
         with db() as conn:
             with conn.cursor() as cur:
-
                 cur.execute("""
                     INSERT INTO parents
                     (name, username, mobile, password_hash)
                     VALUES (%s, %s, %s, %s)
                     RETURNING id
                 """, (
-                    d["name"].strip(),
-                    d["username"].strip(),
-                    d["mobile"].strip(),
-                    generate_password_hash(d["password"])
+                    name,
+                    username,
+                    mobile,
+                    generate_password_hash(password)
                 ))
-
-                pid = cur.fetchone()["id"]
+                parent_id = cur.fetchone()["id"]
 
         return jsonify(
             message="Parent account created.",
-            id=pid
+            id=parent_id
         ), 201
 
     except psycopg2.errors.UniqueViolation:
-        return json_error(
-            "That parent username already exists.",
-            409
-        )
+        return json_error("That parent username already exists.", 409)
 
 
 @app.put("/management/parents/<int:parent_id>")
@@ -642,41 +688,31 @@ def create_parent():
 def update_parent(parent_id):
     d = request.get_json(silent=True) or {}
 
+    password = d.get("password")
+    if password and len(password) < 8:
+        return json_error(
+            "Password must contain at least 8 characters."
+        )
+
+    password_hash = (
+        generate_password_hash(password) if password else None
+    )
+
     with db() as conn:
         with conn.cursor() as cur:
-
-            if d.get("password"):
-
-                if len(d["password"]) < 8:
-                    return json_error(
-                        "Password must contain at least 8 characters."
-                    )
-
-                cur.execute("""
-                    UPDATE parents
-                    SET name=COALESCE(%s,name),
-                        mobile=COALESCE(%s,mobile),
-                        password_hash=%s
-                    WHERE id=%s
-                """, (
-                    d.get("name"),
-                    d.get("mobile"),
-                    generate_password_hash(d["password"]),
-                    parent_id
-                ))
-
-            else:
-
-                cur.execute("""
-                    UPDATE parents
-                    SET name=COALESCE(%s,name),
-                        mobile=COALESCE(%s,mobile)
-                    WHERE id=%s
-                """, (
-                    d.get("name"),
-                    d.get("mobile"),
-                    parent_id
-                ))
+            cur.execute("""
+                UPDATE parents
+                SET
+                    name=COALESCE(%s, name),
+                    mobile=COALESCE(%s, mobile),
+                    password_hash=COALESCE(%s, password_hash)
+                WHERE id=%s
+            """, (
+                d.get("name"),
+                d.get("mobile"),
+                password_hash,
+                parent_id
+            ))
 
             if cur.rowcount == 0:
                 return json_error("Parent not found.", 404)
@@ -684,17 +720,25 @@ def update_parent(parent_id):
     return jsonify(message="Parent account updated.")
 
 
+# =========================================================
+# MANAGEMENT: STUDENTS
+# =========================================================
+
 @app.get("/management/students")
 @roles_required("management")
 def list_students():
     with db() as conn:
         with conn.cursor() as cur:
-
             cur.execute("""
                 SELECT
                     s.student_id,
                     s.name,
                     s.department,
+                    COALESCE(NULLIF(s.branch, ''), s.department) AS branch,
+                    s.study_year,
+                    s.section,
+                    s.student_mobile,
+                    s.parent_id,
                     p.name AS parent_name,
                     p.mobile AS parent_mobile,
                     p.username AS parent_username,
@@ -705,9 +749,11 @@ def list_students():
                     ) AS face_samples
                 FROM students s
                 LEFT JOIN parents p ON p.id=s.parent_id
-                ORDER BY s.name
+                ORDER BY
+                    COALESCE(NULLIF(s.branch, ''), s.department),
+                    s.study_year,
+                    s.name
             """)
-
             return jsonify(students=cur.fetchall())
 
 
@@ -718,14 +764,33 @@ def create_student():
 
     student_id = (d.get("student_id") or "").strip()
     name = (d.get("name") or "").strip()
-    department = (d.get("department") or "").strip()
-    parent_id = d.get("parent_id") or None
 
+    branch = (
+        d.get("branch") or d.get("department") or ""
+    ).strip()
+
+    department = (
+        d.get("department") or d.get("branch") or ""
+    ).strip()
+
+    study_year = (d.get("study_year") or "").strip()
+
+    # Section is optional. It is retained only for old database compatibility.
+    section = (d.get("section") or "").strip() or None
+
+    student_mobile = (d.get("student_mobile") or "").strip()
+
+    parent_name = (d.get("parent_name") or "").strip()
+    parent_mobile = (d.get("parent_mobile") or "").strip()
+    parent_username = (d.get("parent_username") or "").strip()
+    parent_password = d.get("parent_password") or ""
+
+    legacy_parent_id = d.get("parent_id") or None
     files = request.files.getlist("face_images")
 
-    if not all([student_id, name, department]):
+    if not all([student_id, name, branch, study_year]):
         return json_error(
-            "Student ID, name and department are required."
+            "Enter student ID, name, branch and year."
         )
 
     if not files:
@@ -733,37 +798,101 @@ def create_student():
             "Capture at least one face image before registering the student."
         )
 
+    if not legacy_parent_id and not all([
+        parent_name, parent_mobile, parent_username
+    ]):
+        return json_error(
+            "Enter parent name, mobile number and Parent User ID."
+        )
+
     embeddings = []
 
     try:
         for file in files[:8]:
-
             if file and file.filename:
-                embeddings.append(
-                    extract_embedding(file.read())
-                )
+                embeddings.append(extract_embedding(file.read()))
 
         if not embeddings:
-            return json_error(
-                "No valid face samples were received."
-            )
+            return json_error("No valid face samples were received.")
 
         with db() as conn:
             with conn.cursor() as cur:
+                parent_id = None
+
+                if legacy_parent_id:
+                    cur.execute("""
+                        SELECT id FROM parents WHERE id=%s
+                    """, (int(legacy_parent_id),))
+
+                    parent_row = cur.fetchone()
+
+                    if not parent_row:
+                        return json_error(
+                            "Selected parent account was not found."
+                        )
+
+                    parent_id = parent_row["id"]
+
+                else:
+                    cur.execute("""
+                        SELECT id, name, mobile
+                        FROM parents
+                        WHERE username=%s
+                        FOR UPDATE
+                    """, (parent_username,))
+
+                    existing_parent = cur.fetchone()
+
+                    if existing_parent:
+                        if existing_parent["mobile"] != parent_mobile:
+                            return json_error(
+                                "This Parent User ID is already registered "
+                                "with a different mobile number. "
+                                "Check the parent details."
+                            )
+
+                        parent_id = existing_parent["id"]
+
+                    else:
+                        if len(parent_password) < 8:
+                            return json_error(
+                                "For a new parent account, enter a password "
+                                "of at least 8 characters."
+                            )
+
+                        cur.execute("""
+                            INSERT INTO parents
+                            (name, username, mobile, password_hash)
+                            VALUES (%s, %s, %s, %s)
+                            RETURNING id
+                        """, (
+                            parent_name,
+                            parent_username,
+                            parent_mobile,
+                            generate_password_hash(parent_password)
+                        ))
+
+                        parent_id = cur.fetchone()["id"]
 
                 cur.execute("""
                     INSERT INTO students
-                    (student_id, name, department, parent_id)
-                    VALUES (%s, %s, %s, %s)
+                    (
+                        student_id, name, department, branch,
+                        study_year, section, student_mobile, parent_id
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                 """, (
                     student_id,
                     name,
                     department,
-                    int(parent_id) if parent_id else None
+                    branch,
+                    study_year,
+                    section,
+                    student_mobile,
+                    parent_id
                 ))
 
                 for embedding in embeddings:
-
                     cur.execute("""
                         INSERT INTO face_templates
                         (student_id, embedding)
@@ -774,7 +903,12 @@ def create_student():
                     ))
 
         return jsonify(
-            message=f"Student registered with {len(embeddings)} face sample(s)."
+            message=(
+                f"Student registered successfully with "
+                f"{len(embeddings)} face sample(s)."
+            ),
+            student_id=student_id,
+            parent_id=parent_id
         ), 201
 
     except ValueError as exc:
@@ -782,9 +916,13 @@ def create_student():
 
     except psycopg2.errors.UniqueViolation:
         return json_error(
-            "Student ID already exists.",
+            "Student ID or Parent User ID already exists. "
+            "Check the entered details.",
             409
         )
+
+    except (TypeError, ValueError) as exc:
+        return json_error(exc)
 
 
 @app.delete("/management/students/<student_id>")
@@ -792,7 +930,6 @@ def create_student():
 def delete_student(student_id):
     with db() as conn:
         with conn.cursor() as cur:
-
             cur.execute(
                 "DELETE FROM students WHERE student_id=%s",
                 (student_id,)
@@ -802,22 +939,54 @@ def delete_student(student_id):
                 return json_error("Student not found.", 404)
 
     return jsonify(
-        message="Student and associated face templates deleted."
+        message=(
+            "Student, associated face templates and attendance records "
+            "were deleted."
+        )
     )
 
 
-# ---------------------------------------------------------
+# =========================================================
+# TEACHER: REGISTERED BRANCHES
+# =========================================================
+
+@app.get("/teacher/branches")
+@roles_required("teacher")
+def teacher_branches():
+    """
+    Return every branch currently registered for students.
+    Teachers are allowed to choose any registered branch.
+    """
+    with db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""
+                SELECT DISTINCT
+                    COALESCE(NULLIF(TRIM(branch), ''), TRIM(department)) AS branch
+                FROM students
+                WHERE COALESCE(
+                    NULLIF(TRIM(branch), ''),
+                    NULLIF(TRIM(department), '')
+                ) IS NOT NULL
+                ORDER BY branch
+            """)
+            rows = cur.fetchall()
+
+    return jsonify(branches=rows)
+
+
+# =========================================================
 # TEACHER: CLASS SESSIONS
-# ---------------------------------------------------------
+# =========================================================
 
 @app.get("/teacher/sessions")
 @roles_required("teacher")
 def teacher_sessions():
     with db() as conn:
         with conn.cursor() as cur:
-
             cur.execute("""
-                SELECT id, subject, session_date, session_time
+                SELECT
+                    id, subject, session_date, session_time,
+                    branch, study_year
                 FROM class_sessions
                 WHERE teacher_id=%s
                 ORDER BY session_date DESC, id DESC
@@ -842,58 +1011,93 @@ def teacher_sessions():
 def create_session():
     d = request.get_json(silent=True) or {}
 
-    if not all(
-        d.get(k)
-        for k in ("subject", "session_date", "session_time")
-    ):
+    subject = (d.get("subject") or "").strip()
+    session_date = d.get("session_date")
+    session_time = d.get("session_time")
+    branch = (d.get("branch") or "").strip()
+    study_year = (d.get("study_year") or "").strip()
+
+    if not all([
+        subject, session_date, session_time, branch, study_year
+    ]):
         return json_error(
-            "Subject, date and time are required."
+            "Subject, date, time, branch and year are required."
         )
 
     with db() as conn:
         with conn.cursor() as cur:
+            # Confirm that the selected branch/year has registered students.
+            cur.execute("""
+                SELECT 1
+                FROM students
+                WHERE
+                    COALESCE(NULLIF(TRIM(branch), ''), TRIM(department))=%s
+                    AND TRIM(study_year)=%s
+                LIMIT 1
+            """, (branch, study_year))
+
+            if not cur.fetchone():
+                return json_error(
+                    "No registered students found for the selected branch and year."
+                )
 
             cur.execute("""
                 INSERT INTO class_sessions
-                (subject, session_date, session_time, teacher_id)
-                VALUES (%s, %s, %s, %s)
+                (
+                    subject, session_date, session_time,
+                    teacher_id, branch, study_year
+                )
+                VALUES (%s, %s, %s, %s, %s, %s)
                 RETURNING id
             """, (
-                d["subject"].strip(),
-                d["session_date"],
-                d["session_time"],
-                int(request.user["sub"])
+                subject,
+                session_date,
+                session_time,
+                int(request.user["sub"]),
+                branch,
+                study_year
             ))
 
-            sid = cur.fetchone()["id"]
+            session_id = cur.fetchone()["id"]
 
     return jsonify(
         message="Class session created.",
-        id=sid
+        id=session_id
     ), 201
 
 
-# ---------------------------------------------------------
+# =========================================================
+# HELPER: GET AND VALIDATE SESSION
+# =========================================================
+
+def get_teacher_session(cur, session_id, teacher_id):
+    cur.execute("""
+        SELECT
+            id, subject, session_date, session_time,
+            branch, study_year
+        FROM class_sessions
+        WHERE id=%s AND teacher_id=%s
+    """, (session_id, teacher_id))
+
+    return cur.fetchone()
+
+
+# =========================================================
 # MULTI-FACE CLASSROOM RECOGNITION
-# ---------------------------------------------------------
+# =========================================================
 
 def recognise_and_mark(session_id, image_bytes, teacher_id):
-
     detector, recognizer = face_models()
 
     arr = np.frombuffer(image_bytes, dtype=np.uint8)
     image = cv2.imdecode(arr, cv2.IMREAD_COLOR)
 
     if image is None:
-        raise ValueError(
-            "The camera image could not be read."
-        )
+        raise ValueError("The camera image could not be read.")
 
     height, width = image.shape[:2]
-
     detector.setInputSize((width, height))
 
-    # Detect all faces in the classroom image.
     _, faces = detector.detect(image)
 
     results = []
@@ -902,37 +1106,43 @@ def recognise_and_mark(session_id, image_bytes, teacher_id):
     with db() as conn:
         with conn.cursor() as cur:
 
-            # Confirm that the session belongs to this teacher.
-            cur.execute("""
-                SELECT id
-                FROM class_sessions
-                WHERE id=%s AND teacher_id=%s
-            """, (
-                session_id,
-                teacher_id
-            ))
+            session = get_teacher_session(
+                cur, session_id, teacher_id
+            )
 
-            if not cur.fetchone():
+            if not session:
                 return {
                     "status": "error",
                     "message": "Class session not found."
                 }
 
-            # Load all registered student face templates.
+            branch = session["branch"]
+            study_year = session["study_year"]
+
+            if not branch or not study_year:
+                return {
+                    "status": "error",
+                    "message": (
+                        "This session does not have a branch and year. "
+                        "Create a new session with both details."
+                    )
+                }
+
+            # Load face templates ONLY for this session's branch and year.
             cur.execute("""
                 SELECT
                     f.student_id,
                     f.embedding,
                     s.name
                 FROM face_templates f
-                JOIN students s
-                    ON s.student_id=f.student_id
-            """)
+                JOIN students s ON s.student_id=f.student_id
+                WHERE
+                    COALESCE(NULLIF(TRIM(s.branch), ''), TRIM(s.department))=%s
+                    AND TRIM(s.study_year)=%s
+            """, (branch, study_year))
 
             templates = cur.fetchall()
 
-            # Get existing attendance records.
-            # This protects both Present and Absent records.
             cur.execute("""
                 SELECT student_id, status
                 FROM attendance_records
@@ -944,32 +1154,22 @@ def recognise_and_mark(session_id, image_bytes, teacher_id):
                 for r in cur.fetchall()
             }
 
-            # Avoid assigning the same student to multiple faces
-            # in the same camera frame.
             claimed_this_frame = set()
 
             if faces is not None:
-
                 detected_count = len(faces)
 
                 for face in faces:
-
                     try:
-
-                        aligned = recognizer.alignCrop(
-                            image,
-                            face
-                        )
+                        aligned = recognizer.alignCrop(image, face)
 
                         embedding = recognizer.feature(
                             aligned
                         ).flatten().astype(np.float32)
 
-                        # Find the best score for each student.
                         per_student = {}
 
                         for row in templates:
-
                             saved = np.asarray(
                                 row["embedding"],
                                 dtype=np.float32
@@ -995,42 +1195,30 @@ def recognise_and_mark(session_id, image_bytes, teacher_id):
                         )
 
                         if not ranked:
-
-                            results.append({
-                                "status": "unknown"
-                            })
-
+                            results.append({"status": "unknown"})
                             continue
 
                         best_id, best_score = ranked[0]
 
                         second_score = (
-                            ranked[1][1]
-                            if len(ranked) > 1
-                            else -1.0
+                            ranked[1][1] if len(ranked) > 1 else -1.0
                         )
 
-                        # Reject unknown faces.
                         if best_score < 0.363:
-
                             results.append({
                                 "status": "unknown",
                                 "score": round(best_score, 3)
                             })
-
                             continue
 
-                        # Reject uncertain matches.
                         if (
                             second_score >= 0
                             and best_score - second_score < 0.05
                         ):
-
                             results.append({
                                 "status": "uncertain",
                                 "score": round(best_score, 3)
                             })
-
                             continue
 
                         student_name = next(
@@ -1042,60 +1230,43 @@ def recognise_and_mark(session_id, image_bytes, teacher_id):
                             best_id
                         )
 
-                        # Same student should not be assigned
-                        # to multiple faces in one frame.
                         if best_id in claimed_this_frame:
-
                             results.append({
                                 "status": "duplicate_face",
                                 "student_id": best_id,
                                 "name": student_name
                             })
-
                             continue
 
                         claimed_this_frame.add(best_id)
 
-                        # If already Present, do not insert again.
                         if attendance_status.get(best_id) == "Present":
-
                             results.append({
                                 "status": "already_marked",
                                 "student_id": best_id,
                                 "name": student_name,
                                 "score": round(best_score, 3)
                             })
-
                             continue
 
-                        # If already Absent, do not overwrite it.
-                        # This happens if the teacher already clicked
-                        # Mark Remaining Students Absent.
                         if attendance_status.get(best_id) == "Absent":
-
                             results.append({
                                 "status": "already_absent",
                                 "student_id": best_id,
                                 "name": student_name,
                                 "score": round(best_score, 3)
                             })
-
                             continue
 
-                        # Insert Present only if no record exists.
                         cur.execute("""
                             INSERT INTO attendance_records
                                 (session_id, student_id, status)
                             VALUES (%s, %s, 'Present')
                             ON CONFLICT (session_id, student_id)
                             DO NOTHING
-                        """, (
-                            session_id,
-                            best_id
-                        ))
+                        """, (session_id, best_id))
 
                         if cur.rowcount == 1:
-
                             attendance_status[best_id] = "Present"
 
                             results.append({
@@ -1104,9 +1275,7 @@ def recognise_and_mark(session_id, image_bytes, teacher_id):
                                 "name": student_name,
                                 "score": round(best_score, 3)
                             })
-
                         else:
-
                             results.append({
                                 "status": "already_marked",
                                 "student_id": best_id,
@@ -1115,42 +1284,42 @@ def recognise_and_mark(session_id, image_bytes, teacher_id):
                             })
 
                     except (cv2.error, ValueError):
-
                         results.append({
                             "status": "face_processing_error"
                         })
 
-                        continue
-
-            # Count all registered students.
+            # Count only students from this session's branch and year.
             cur.execute("""
                 SELECT COUNT(*) AS total
                 FROM students
-            """)
+                WHERE
+                    COALESCE(NULLIF(TRIM(branch), ''), TRIM(department))=%s
+                    AND TRIM(study_year)=%s
+            """, (branch, study_year))
 
-            total_students = int(
-                cur.fetchone()["total"]
-            )
+            total_students = int(cur.fetchone()["total"])
 
-            # Count students marked Present for this session.
             cur.execute("""
                 SELECT COUNT(*) AS present
-                FROM attendance_records
-                WHERE session_id=%s
-                  AND status='Present'
-            """, (session_id,))
+                FROM attendance_records a
+                JOIN students s ON s.student_id=a.student_id
+                WHERE
+                    a.session_id=%s
+                    AND a.status='Present'
+                    AND COALESCE(NULLIF(TRIM(s.branch), ''), TRIM(s.department))=%s
+                    AND TRIM(s.study_year)=%s
+            """, (session_id, branch, study_year))
 
-            present_students = int(
-                cur.fetchone()["present"]
-            )
+            present_students = int(cur.fetchone()["present"])
 
             remaining_students = max(
-                0,
-                total_students - present_students
+                0, total_students - present_students
             )
 
     return {
         "status": "ok",
+        "branch": branch,
+        "study_year": study_year,
         "detected_faces": detected_count,
         "results": results,
         "total_students": total_students,
@@ -1159,23 +1328,19 @@ def recognise_and_mark(session_id, image_bytes, teacher_id):
     }
 
 
-# ---------------------------------------------------------
+# =========================================================
 # TEACHER: RECOGNITION API
-# ---------------------------------------------------------
+# =========================================================
 
 @app.post("/teacher/sessions/<int:session_id>/recognize")
 @roles_required("teacher")
 def recognize_student(session_id):
-
     file = request.files.get("image")
 
     if not file:
-        return json_error(
-            "Camera image is required."
-        )
+        return json_error("Camera image is required.")
 
     try:
-
         result = recognise_and_mark(
             session_id,
             file.read(),
@@ -1191,31 +1356,27 @@ def recognize_student(session_id):
         return json_error(exc)
 
 
-# ---------------------------------------------------------
+# =========================================================
 # TEACHER: ATTENDANCE VIEW
-# ---------------------------------------------------------
+# =========================================================
 
 @app.get("/teacher/sessions/<int:session_id>/attendance")
 @roles_required("teacher")
 def session_attendance(session_id):
-
     with db() as conn:
         with conn.cursor() as cur:
 
-            cur.execute("""
-                SELECT id
-                FROM class_sessions
-                WHERE id=%s AND teacher_id=%s
-            """, (
+            session = get_teacher_session(
+                cur,
                 session_id,
                 int(request.user["sub"])
-            ))
+            )
 
-            if not cur.fetchone():
-                return json_error(
-                    "Session not found.",
-                    404
-                )
+            if not session:
+                return json_error("Session not found.", 404)
+
+            branch = session["branch"]
+            study_year = session["study_year"]
 
             cur.execute("""
                 SELECT
@@ -1227,48 +1388,47 @@ def session_attendance(session_id):
                 LEFT JOIN attendance_records a
                     ON a.student_id=s.student_id
                     AND a.session_id=%s
+                WHERE
+                    COALESCE(NULLIF(TRIM(s.branch), ''), TRIM(s.department))=%s
+                    AND TRIM(s.study_year)=%s
                 ORDER BY s.name
-            """, (session_id,))
+            """, (session_id, branch, study_year))
 
             rows = cur.fetchall()
 
     for row in rows:
-
         if row.get("marked_at"):
             row["marked_at"] = row["marked_at"].isoformat()
 
-    return jsonify(attendance=rows)
+    return jsonify(
+        branch=branch,
+        study_year=study_year,
+        attendance=rows
+    )
 
 
-# ---------------------------------------------------------
+# =========================================================
 # TEACHER: MARK REMAINING STUDENTS ABSENT
-# ---------------------------------------------------------
+# =========================================================
 
 @app.post("/teacher/sessions/<int:session_id>/mark-remaining-absent")
 @roles_required("teacher")
 def mark_remaining_absent(session_id):
-
     with db() as conn:
         with conn.cursor() as cur:
 
-            # Verify teacher owns this session.
-            cur.execute("""
-                SELECT id
-                FROM class_sessions
-                WHERE id=%s AND teacher_id=%s
-            """, (
+            session = get_teacher_session(
+                cur,
                 session_id,
                 int(request.user["sub"])
-            ))
+            )
 
-            if not cur.fetchone():
-                return json_error(
-                    "Session not found.",
-                    404
-                )
+            if not session:
+                return json_error("Session not found.", 404)
 
-            # Insert Absent only for students who do not
-            # already have a Present or Absent record.
+            branch = session["branch"]
+            study_year = session["study_year"]
+
             cur.execute("""
                 INSERT INTO attendance_records
                     (session_id, student_id, status)
@@ -1277,45 +1437,44 @@ def mark_remaining_absent(session_id):
                     s.student_id,
                     'Absent'
                 FROM students s
+                WHERE
+                    COALESCE(NULLIF(TRIM(s.branch), ''), TRIM(s.department))=%s
+                    AND TRIM(s.study_year)=%s
                 ON CONFLICT (session_id, student_id)
                 DO NOTHING
-            """, (session_id,))
+            """, (session_id, branch, study_year))
 
             count = cur.rowcount
 
     return jsonify(
         message="Remaining students marked absent.",
-        inserted=count
+        inserted=count,
+        branch=branch,
+        study_year=study_year
     )
 
 
-# ---------------------------------------------------------
+# =========================================================
 # TEACHER: EXCEL EXPORT
-# ---------------------------------------------------------
+# =========================================================
 
 @app.get("/teacher/sessions/<int:session_id>/export")
 @roles_required("teacher")
 def export_session(session_id):
-
     with db() as conn:
         with conn.cursor() as cur:
 
-            cur.execute("""
-                SELECT subject, session_date
-                FROM class_sessions
-                WHERE id=%s AND teacher_id=%s
-            """, (
+            session = get_teacher_session(
+                cur,
                 session_id,
                 int(request.user["sub"])
-            ))
+            )
 
-            sess = cur.fetchone()
+            if not session:
+                return json_error("Session not found.", 404)
 
-            if not sess:
-                return json_error(
-                    "Session not found.",
-                    404
-                )
+            branch = session["branch"]
+            study_year = session["study_year"]
 
             cur.execute("""
                 SELECT
@@ -1326,8 +1485,11 @@ def export_session(session_id):
                 LEFT JOIN attendance_records a
                     ON a.student_id=s.student_id
                     AND a.session_id=%s
+                WHERE
+                    COALESCE(NULLIF(TRIM(s.branch), ''), TRIM(s.department))=%s
+                    AND TRIM(s.study_year)=%s
                 ORDER BY s.name
-            """, (session_id,))
+            """, (session_id, branch, study_year))
 
             rows = cur.fetchall()
 
@@ -1338,48 +1500,52 @@ def export_session(session_id):
     ws.append([
         "Student ID",
         "Student Name",
+        "Branch",
+        "Year",
         "Status"
     ])
 
     for row in rows:
-
         ws.append([
             row["student_id"],
             row["name"],
+            branch,
+            study_year,
             row["status"]
         ])
 
     output = io.BytesIO()
-
     wb.save(output)
     output.seek(0)
 
     safe_subject = "".join(
-        c
-        for c in sess["subject"]
+        c for c in session["subject"]
         if c.isalnum() or c in "-_ "
     ).strip().replace(" ", "_")
 
     filename = (
-        f"{safe_subject}_{sess['session_date']}.xlsx"
+        f"{safe_subject}_{branch}_{study_year}_"
+        f"{session['session_date']}.xlsx"
     )
 
     return send_file(
         output,
         as_attachment=True,
         download_name=filename,
-        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        mimetype=(
+            "application/vnd.openxmlformats-officedocument."
+            "spreadsheetml.sheet"
+        )
     )
 
 
-# ---------------------------------------------------------
+# =========================================================
 # PARENT: ATTENDANCE SUMMARY
-# ---------------------------------------------------------
+# =========================================================
 
 @app.get("/parent/summary")
 @roles_required("parent")
 def parent_summary():
-
     with db() as conn:
         with conn.cursor() as cur:
 
@@ -1388,6 +1554,9 @@ def parent_summary():
                     s.student_id,
                     s.name,
                     s.department,
+                    COALESCE(NULLIF(s.branch, ''), s.department) AS branch,
+                    s.study_year,
+                    s.section,
                     COUNT(DISTINCT cs.id) AS total,
                     COUNT(a.id) FILTER (
                         WHERE a.status='Present'
@@ -1396,7 +1565,9 @@ def parent_summary():
                         WHERE a.status='Absent'
                     ) AS absent
                 FROM students s
-                LEFT JOIN class_sessions cs ON TRUE
+                LEFT JOIN class_sessions cs
+                    ON cs.branch=COALESCE(NULLIF(s.branch, ''), s.department)
+                    AND cs.study_year=s.study_year
                 LEFT JOIN attendance_records a
                     ON a.session_id=cs.id
                     AND a.student_id=s.student_id
@@ -1404,18 +1575,18 @@ def parent_summary():
                 GROUP BY
                     s.student_id,
                     s.name,
-                    s.department
+                    s.department,
+                    s.branch,
+                    s.study_year,
+                    s.section
                 ORDER BY s.name
-            """, (
-                int(request.user["sub"]),
-            ))
+            """, (int(request.user["sub"]),))
 
             rows = cur.fetchall()
 
     result = []
 
     for r in rows:
-
         total = int(r["total"] or 0)
         present = int(r["present"] or 0)
 
@@ -1425,22 +1596,20 @@ def parent_summary():
             "present": present,
             "absent": max(0, total - present),
             "percentage": round(
-                present * 100 / total,
-                2
+                present * 100 / total, 2
             ) if total else 0
         })
 
     return jsonify(students=result)
 
 
-# ---------------------------------------------------------
+# =========================================================
 # PARENT: MONTHLY ATTENDANCE
-# ---------------------------------------------------------
+# =========================================================
 
 @app.get("/parent/students/<student_id>/monthly")
 @roles_required("parent")
 def parent_monthly(student_id):
-
     month = (
         request.args.get("month")
         or date.today().strftime("%Y-%m")
@@ -1451,11 +1620,8 @@ def parent_monthly(student_id):
             month + "-01",
             "%Y-%m-%d"
         ).date()
-
     except ValueError:
-        return json_error(
-            "Month must be in YYYY-MM format."
-        )
+        return json_error("Month must be in YYYY-MM format.")
 
     end = (
         start.replace(day=28) + timedelta(days=4)
@@ -1465,16 +1631,20 @@ def parent_monthly(student_id):
         with conn.cursor() as cur:
 
             cur.execute("""
-                SELECT 1
+                SELECT
+                    student_id,
+                    COALESCE(NULLIF(branch, ''), department) AS branch,
+                    study_year
                 FROM students
-                WHERE student_id=%s
-                  AND parent_id=%s
+                WHERE student_id=%s AND parent_id=%s
             """, (
                 student_id,
                 int(request.user["sub"])
             ))
 
-            if not cur.fetchone():
+            student = cur.fetchone()
+
+            if not student:
                 return json_error(
                     "Student not found for this parent account.",
                     404
@@ -1497,27 +1667,25 @@ def parent_monthly(student_id):
                 LEFT JOIN attendance_records a
                     ON a.session_id=cs.id
                     AND a.student_id=%s
-                WHERE cs.session_date >= %s
-                  AND cs.session_date < %s
+                WHERE
+                    cs.session_date >= %s
+                    AND cs.session_date < %s
+                    AND cs.branch=%s
+                    AND cs.study_year=%s
                 GROUP BY cs.subject
                 ORDER BY cs.subject
             """, (
                 student_id,
                 start,
-                end
+                end,
+                student["branch"],
+                student["study_year"]
             ))
 
             subjects = cur.fetchall()
 
-    total = sum(
-        int(x["total"] or 0)
-        for x in subjects
-    )
-
-    present = sum(
-        int(x["present"] or 0)
-        for x in subjects
-    )
+    total = sum(int(x["total"] or 0) for x in subjects)
+    present = sum(int(x["present"] or 0) for x in subjects)
 
     return jsonify(
         month=month,
@@ -1526,40 +1694,26 @@ def parent_monthly(student_id):
         present=present,
         absent=total - present,
         percentage=round(
-            present * 100 / total,
-            2
+            present * 100 / total, 2
         ) if total else 0,
         subjects=subjects
     )
 
 
-# ---------------------------------------------------------
+# =========================================================
 # MONTHLY PARENT SMS
-# ---------------------------------------------------------
+# =========================================================
 
 def monthly_sms_for_parent(parent, student, month_key, rows):
-
-    total = sum(
-        int(x["total"] or 0)
-        for x in rows
-    )
-
-    present = sum(
-        int(x["present"] or 0)
-        for x in rows
-    )
-
+    total = sum(int(x["total"] or 0) for x in rows)
+    present = sum(int(x["present"] or 0) for x in rows)
     absent = total - present
 
-    pct = (
-        present * 100 / total
-        if total else 0
-    )
+    pct = present * 100 / total if total else 0
 
     subject_lines = []
 
     for r in rows:
-
         sub_total = int(r["total"] or 0)
         sub_present = int(r["present"] or 0)
 
@@ -1599,13 +1753,12 @@ def monthly_sms_for_parent(parent, student, month_key, rows):
     return body
 
 
-# ---------------------------------------------------------
+# =========================================================
 # MONTHLY NOTIFICATION CRON
-# ---------------------------------------------------------
+# =========================================================
 
 @app.get("/api/cron/monthly-notifications")
 def monthly_notifications():
-
     expected = os.getenv("CRON_SECRET", "")
     auth = request.headers.get("Authorization", "")
 
@@ -1613,14 +1766,9 @@ def monthly_notifications():
         auth,
         "Bearer " + expected
     ):
-        return json_error(
-            "Not authorised.",
-            401
-        )
+        return json_error("Not authorised.", 401)
 
-    now = datetime.now(
-        ZoneInfo("Asia/Kolkata")
-    )
+    now = datetime.now(ZoneInfo("Asia/Kolkata"))
 
     if now.day != 1:
         return jsonify(
@@ -1631,17 +1779,11 @@ def monthly_notifications():
         )
 
     first_this_month = now.date().replace(day=1)
-
-    last_prev_month = (
-        first_this_month - timedelta(days=1)
-    )
-
+    last_prev_month = first_this_month - timedelta(days=1)
     month_start = last_prev_month.replace(day=1)
-
     month_key = month_start.strftime("%Y-%m")
 
     try:
-
         from twilio.rest import Client
 
         sid = os.getenv("TWILIO_ACCOUNT_SID", "")
@@ -1666,6 +1808,8 @@ def monthly_notifications():
                     SELECT
                         s.student_id,
                         s.name,
+                        COALESCE(NULLIF(s.branch, ''), s.department) AS branch,
+                        s.study_year,
                         p.id AS parent_id,
                         p.name AS parent_name,
                         p.mobile
@@ -1677,7 +1821,6 @@ def monthly_notifications():
                 pairs = cur.fetchall()
 
                 for pair in pairs:
-
                     cur.execute("""
                         SELECT 1
                         FROM monthly_notifications
@@ -1705,14 +1848,19 @@ def monthly_notifications():
                         LEFT JOIN attendance_records a
                             ON a.session_id=cs.id
                             AND a.student_id=%s
-                        WHERE cs.session_date >= %s
-                          AND cs.session_date < %s
+                        WHERE
+                            cs.session_date >= %s
+                            AND cs.session_date < %s
+                            AND cs.branch=%s
+                            AND cs.study_year=%s
                         GROUP BY cs.subject
                         ORDER BY cs.subject
                     """, (
                         pair["student_id"],
                         month_start,
-                        first_this_month
+                        first_this_month,
+                        pair["branch"],
+                        pair["study_year"]
                     ))
 
                     rows = cur.fetchall()
@@ -1751,10 +1899,7 @@ def monthly_notifications():
         )
 
     except Exception as exc:
-
-        app.logger.exception(
-            "Monthly notification failed"
-        )
+        app.logger.exception("Monthly notification failed")
 
         return json_error(
             f"Monthly notification failed: {exc}",
@@ -1762,12 +1907,11 @@ def monthly_notifications():
         )
 
 
-# ---------------------------------------------------------
+# =========================================================
 # START APPLICATION
-# ---------------------------------------------------------
+# =========================================================
 
 if __name__ == "__main__":
-
     app.run(
         host="0.0.0.0",
         port=int(os.getenv("PORT", "5000")),

@@ -1,5 +1,109 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Parent Portal</title><link rel="stylesheet" href="style.css"></head><body>
-<header class="top"><h1>Student Attendance · Parent</h1><button id="logout" class="secondary hidden" style="width:auto">Logout</button></header><main class="wrap">
-<section id="login" class="panel" style="max-width:440px;margin:55px auto"><h2>Parent Login</h2><p class="muted">Use the username and password provided by the Management portal.</p><form id="loginForm"><div class="field"><label>Username</label><input name="username" required></div><div class="field"><label>Password</label><input name="password" type="password" required></div><button>Login</button></form><div id="loginMsg"></div></section>
-<section id="dashboard" class="hidden"><div class="panel"><h2>Welcome, <span id="parentName"></span></h2><p class="muted">This dashboard shows attendance only for students linked to your parent account.</p></div><div id="students"></div>
-<section class="panel"><h2>Change password</h2><form id="passwordForm"><div class="field"><label>Current password</label><input name="old_password" type="password" required></div><div class="field"><label>New password (8+ characters)</label><input name="new_password" type="password" minlength="8" required></div><button>Change password</button></form><div id="passwordMsg"></div></section></section></main><script src="config.js"></script><script src="app.js"></script></body></html>
+
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Parent Portal | Student Attendance</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="top">
+    <h1>Student Attendance · Parent Portal</h1>
+    <button id="logout" class="secondary hidden" type="button">
+        Logout
+    </button>
+</header>
+
+<main class="wrap">
+
+    <section id="login" class="panel login-panel">
+        <h2>Parent Login</h2>
+        <p class="muted">
+            Use the username and password provided by Management.
+        </p>
+
+        <form id="loginForm">
+            <div class="field">
+                <label for="username">Username</label>
+                <input
+                    id="username"
+                    name="username"
+                    autocomplete="username"
+                    required
+                >
+            </div>
+
+            <div class="field">
+                <label for="loginPassword">Password</label>
+                <input
+                    id="loginPassword"
+                    name="password"
+                    type="password"
+                    autocomplete="current-password"
+                    required
+                >
+            </div>
+
+            <button type="submit">Login</button>
+        </form>
+
+        <div id="loginMsg" aria-live="polite"></div>
+    </section>
+
+    <section id="dashboard" class="hidden">
+
+        <section class="panel">
+            <h2>Welcome, <span id="parentName"></span></h2>
+            <p class="muted">
+                View attendance details of students linked to your parent account.
+            </p>
+        </section>
+
+        <div id="students"></div>
+
+        <section class="panel">
+            <h2>Change Password</h2>
+
+            <form id="passwordForm">
+                <div class="field">
+                    <label for="oldPassword">Current password</label>
+                    <input
+                        id="oldPassword"
+                        name="old_password"
+                        type="password"
+                        autocomplete="current-password"
+                        required
+                    >
+                </div>
+
+                <div class="field">
+                    <label for="newPassword">
+                        New password (minimum 8 characters)
+                    </label>
+                    <input
+                        id="newPassword"
+                        name="new_password"
+                        type="password"
+                        minlength="8"
+                        autocomplete="new-password"
+                        required
+                    >
+                </div>
+
+                <button type="submit">Change Password</button>
+            </form>
+
+            <div id="passwordMsg" aria-live="polite"></div>
+        </section>
+
+    </section>
+
+</main>
+
+<script src="config.js"></script>
+<script src="app.js"></script>
+
+</body>
+</html>

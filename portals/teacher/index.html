@@ -1,9 +1,189 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Teacher Portal</title><link rel="stylesheet" href="style.css"></head><body>
-<header class="top"><h1>Student Attendance · Teacher</h1><button id="logout" class="secondary hidden" style="width:auto">Logout</button></header><main class="wrap">
-<section id="login" class="panel" style="max-width:440px;margin:55px auto"><h2>Teacher Login</h2><form id="loginForm"><div class="field"><label>Username</label><input name="username" required></div><div class="field"><label>Password</label><input name="password" type="password" required></div><button>Login</button></form><div id="loginMsg"></div></section>
-<section id="dashboard" class="hidden"><div class="panel"><h2>Welcome, <span id="teacherName"></span></h2><p class="muted">Create a class session, then start live camera recognition. Attendance is recorded automatically for recognised students.</p></div>
-<div class="grid"><section class="panel"><h2>Create class session</h2><form id="sessionForm"><div class="field"><label>Subject</label><input name="subject" required></div><div class="field"><label>Date</label><input name="session_date" type="date" required></div><div class="field"><label>Time</label><input name="session_time" type="time" required></div><button>Create session</button></form><div id="sessionMsg"></div></section>
-<section class="panel"><h2>Change password</h2><form id="passwordForm"><div class="field"><label>Current password</label><input name="old_password" type="password" required></div><div class="field"><label>New password</label><input name="new_password" type="password" minlength="8" required></div><button>Change password</button></form><div id="passwordMsg"></div></section></div>
-<section class="panel"><h2>Your class sessions</h2><div id="sessions"></div></section>
-<section id="scanner" class="panel hidden"><h2>Live face recognition</h2><p id="activeSession" class="muted"></p><video id="video" autoplay playsinline></video><canvas id="canvas" class="hidden"></canvas><div class="row"><button id="startCamera">Start camera</button><button id="stopCamera" class="danger">Stop camera</button><button id="refreshAttendance" class="secondary">Refresh attendance</button><button id="markAbsent" class="secondary">Mark remaining absent</button></div><div id="scanMsg"></div><h3>Session attendance</h3><div id="attendance"></div><button id="export">Download Excel report</button></section>
-</section></main><script src="config.js"></script><script src="app.js"></script></body></html>
+
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#172b4d">
+    <title>Teacher Portal | Student Attendance</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <header class="top">
+        <div class="brand">
+            <h1>Student Attendance</h1>
+            <p>Teacher Portal</p>
+        </div>
+        <button type="button" id="logout" class="secondary hidden logout-btn">Logout</button>
+    </header>
+
+    <main class="wrap">
+        <section id="login" class="panel login-panel">
+            <div class="section-heading">
+                <h2>Teacher Login</h2>
+                <p>Sign in to manage your classroom attendance.</p>
+            </div>
+            <form id="loginForm">
+                <div class="field">
+                    <label for="username">Username</label>
+                    <input id="username" name="username" type="text"
+                        placeholder="Enter your username" autocomplete="username" required>
+                </div>
+                <div class="field">
+                    <label for="loginPassword">Password</label>
+                    <input id="loginPassword" name="password" type="password"
+                        placeholder="Enter your password" autocomplete="current-password" required>
+                </div>
+                <button type="submit" class="primary-btn">Login</button>
+            </form>
+            <div id="loginMsg" aria-live="polite"></div>
+        </section>
+
+        <section id="dashboard" class="hidden">
+            <section class="panel welcome-panel">
+                <div>
+                    <h2>Welcome, <span id="teacherName"></span></h2>
+                    <p class="muted">Create class sessions and record attendance automatically using live facial recognition.</p>
+                </div>
+            </section>
+
+            <div class="grid">
+                <section class="panel">
+                    <div class="section-heading">
+                        <h2>Create Class Session</h2>
+                        <p>Select the branch and year for this class.</p>
+                    </div>
+
+                    <form id="sessionForm">
+                        <div class="field">
+                            <label for="branch">Branch</label>
+                            <select id="branch" name="branch" required>
+                                <option value="">Loading registered branches...</option>
+                            </select>
+                        </div>
+
+                        <div class="field">
+                            <label for="studyYear">Year</label>
+                            <select id="studyYear" name="study_year" required>
+                                <option value="">Select year</option>
+                                <option value="1st Year">1st Year</option>
+                                <option value="2nd Year">2nd Year</option>
+                                <option value="3rd Year">3rd Year</option>
+                                <option value="4th Year">4th Year</option>
+                            </select>
+                        </div>
+
+                        <div class="field">
+                            <label for="subject">Subject</label>
+                            <input id="subject" name="subject" type="text"
+                                placeholder="Enter subject name" required>
+                        </div>
+
+                        <div class="field">
+                            <label for="sessionDate">Class Date</label>
+                            <input id="sessionDate" name="session_date" type="date" required>
+                        </div>
+
+                        <div class="field">
+                            <label for="sessionTime">Class Time</label>
+                            <input id="sessionTime" name="session_time" type="time" required>
+                        </div>
+
+                        <button type="submit" class="primary-btn">Create Session</button>
+                    </form>
+                    <div id="sessionMsg" aria-live="polite"></div>
+                </section>
+
+                <section class="panel">
+                    <div class="section-heading">
+                        <h2>Change Password</h2>
+                        <p>Update your teacher account password.</p>
+                    </div>
+                    <form id="passwordForm">
+                        <div class="field">
+                            <label for="oldPassword">Current Password</label>
+                            <input id="oldPassword" name="old_password" type="password"
+                                placeholder="Enter current password" autocomplete="current-password" required>
+                        </div>
+                        <div class="field">
+                            <label for="newPassword">New Password</label>
+                            <input id="newPassword" name="new_password" type="password"
+                                placeholder="Enter new password" minlength="8"
+                                autocomplete="new-password" required>
+                        </div>
+                        <button type="submit" class="secondary">Change Password</button>
+                    </form>
+                    <div id="passwordMsg" aria-live="polite"></div>
+                </section>
+            </div>
+
+            <section class="panel">
+                <div class="section-heading">
+                    <h2>Your Class Sessions</h2>
+                    <p>Open a session to start its attendance scanner.</p>
+                </div>
+                <div id="sessions"><p class="muted">Loading class sessions...</p></div>
+            </section>
+
+            <section id="scanner" class="panel hidden">
+                <div class="section-heading">
+                    <h2>Live Face Recognition</h2>
+                    <p>Only students from the selected branch and year are checked.</p>
+                </div>
+
+                <div class="active-session-box">
+                    <p id="activeSession" class="active-session"></p>
+                </div>
+
+                <div class="camera-section">
+                    <div class="camera-heading">
+                        <h3>Classroom Camera</h3>
+                        <p class="muted">Allow camera access to start attendance.</p>
+                    </div>
+                    <video id="video" autoplay playsinline muted></video>
+                    <canvas id="canvas" class="hidden"></canvas>
+                    <div class="row camera-controls">
+                        <button type="button" id="startCamera" class="primary-btn">Start Camera</button>
+                        <button type="button" id="stopCamera" class="danger">Stop Camera</button>
+                        <button type="button" id="refreshAttendance" class="secondary">Refresh Attendance</button>
+                    </div>
+                </div>
+
+                <div class="scan-status-section">
+                    <h3>Recognition Status</h3>
+                    <div id="scanMsg" class="scan-message" aria-live="polite">
+                        Select a session and start the camera.
+                    </div>
+                </div>
+
+                <div class="attendance-section">
+                    <div class="attendance-heading">
+                        <h3>Session Attendance</h3>
+                    </div>
+                    <div id="attendance" class="table-container">
+                        <p class="muted">Attendance records will appear here.</p>
+                    </div>
+                </div>
+
+                <div class="attendance-actions">
+                    <button type="button" id="markAbsent" class="secondary">
+                        Mark Remaining Students Absent
+                    </button>
+                    <button type="button" id="export" class="primary-btn">
+                        Download Excel Report
+                    </button>
+                </div>
+
+                <p class="muted note">
+                    Facial recognition is the primary attendance method.
+                    Use absent marking only after scanning is complete and
+                    the remaining students have been verified.
+                </p>
+            </section>
+        </section>
+    </main>
+
+    <script src="config.js"></script>
+    <script src="app.js"></script>
+</body>
+</html>
