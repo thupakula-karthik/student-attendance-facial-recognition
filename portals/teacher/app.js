@@ -51,24 +51,77 @@ async function api(path, options = {}) {
     return data !== null ? data : response.blob();
 }
 
+// Convert database year values into the teacher dropdown values.
+function normalizeYear(value) {
+    const year = String(value ?? '').trim().toLowerCase();
+
+    const yearMap = {
+        '1': '1',
+        '1st': '1',
+        '1st year': '1',
+        'first year': '1',
+        '2': '2',
+        '2nd': '2',
+        '2nd year': '2',
+        'second year': '2',
+        '3': '3',
+        '3rd': '3',
+        '3rd year': '3',
+        'third year': '3',
+        '4': '4',
+        '4th': '4',
+        '4th year': '4',
+        'fourth year': '4'
+    };
+
+    return yearMap[year] || '';
+}
+
 // Load registered branches into the selector.
 async function loadBranches() {
     const select = $('#branch');
-    select.innerHTML = '<option value="">Loading branches...</option>';
-
-    const data = await api('/teacher/branches');
-    const branches = data.branches || [];
-
-    if (!branches.length) {
-        select.innerHTML = '<option value="">No registered branches found</option>';
-        return;
-    }
 
     select.innerHTML =
-        '<option value="">Select branch</option>' +
-        branches.map(branch => `
-            <option value="${escapeHTML(branch)}">${escapeHTML(branch)}</option>
-        `).join('');
+        '<option value="">Loading branches...</option>';
+
+    try {
+        const data = await api('/teacher/branches');
+        const branches = data.branches || [];
+
+        // Backend may return strings or RealDictCursor objects.
+        const branchNames = [
+            ...new Set(
+                branches
+                    .map(item => {
+                        if (typeof item === 'string') return item;
+                        return item?.branch;
+                    })
+                    .map(branch => String(branch || '').trim())
+                    .filter(Boolean)
+            )
+        ];
+
+        if (!branchNames.length) {
+            select.innerHTML =
+                '<option value="">No registered branches found</option>';
+            return;
+        }
+
+        select.innerHTML =
+            '<option value="">Select branch</option>' +
+            branchNames.map(branch => `
+                <option value="${escapeHTML(branch)}">
+                    ${escapeHTML(branch)}
+                </option>
+            `).join('');
+
+    } catch (error) {
+        select.innerHTML =
+            '<option value="">Failed to load branches</option>';
+
+        console.error('Branch loading error:', error);
+        throw error;
+    }
 }
 
 // Load dashboard and sessions.
@@ -103,6 +156,7 @@ function renderSessions(sessions) {
                     · ${escapeHTML(session.session_time)}
                 </small>
             </div>
+
             <button type="button"
                 data-session-id="${Number(session.id)}"
                 style="width:auto">
@@ -132,20 +186,25 @@ async function openSession(session) {
     activeId = Number(session.id);
 
     $('#scanner').classList.remove('hidden');
+
     $('#activeSession').textContent =
-        `Subject: ${session.subject} | Branch: ${session.branch} | Year: ${session.study_year} | Session: #${session.id}`;
+        `Subject: ${session.subject} | Branch: ${session.branch || '-'} | Year: ${session.study_year || '-'} | Session: #${session.id}`;
 
     $('#scanMsg').textContent = 'Loading class attendance...';
 
     await refreshAttendance();
+
     $('#scanner').scrollIntoView({ behavior: 'smooth' });
 }
 
-// Load only the students belonging to the selected session.
+// Load only students belonging to the selected session.
 async function refreshAttendance() {
     if (!activeId) return;
 
-    const data = await api(`/teacher/sessions/${activeId}/attendance`);
+    const data = await api(
+        `/teacher/sessions/${activeId}/attendance`
+    );
+
     const records = data.attendance || [];
 
     const present = records.filter(
@@ -178,6 +237,7 @@ async function refreshAttendance() {
                             <th>Marked At</th>
                         </tr>
                     </thead>
+
                     <tbody>
                         ${records.map(item => `
                             <tr>
@@ -190,7 +250,11 @@ async function refreshAttendance() {
                     </tbody>
                 </table>
             </div>
-        ` : '<p class="muted">No students are registered in this branch and year.</p>'}
+        ` : `
+            <p class="muted">
+                No students are registered in this branch and year.
+            </p>
+        `}
     `;
 }
 
@@ -201,7 +265,9 @@ $('#loginForm').addEventListener('submit', async event => {
     try {
         const response = await fetch(API_BASE + '/auth/login', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+                'Content-Type': 'application/json'
+            },
             body: JSON.stringify({
                 ...formObj(event.target),
                 role: 'teacher'
@@ -221,6 +287,7 @@ $('#loginForm').addEventListener('submit', async event => {
         localStorage.setItem('teacher_name', teacherName);
 
         msg($('#loginMsg'), '');
+
         await load();
 
     } catch (error) {
@@ -231,12 +298,14 @@ $('#loginForm').addEventListener('submit', async event => {
 // Logout.
 $('#logout').addEventListener('click', () => {
     stopCamera();
+
     localStorage.removeItem('teacher_token');
     localStorage.removeItem('teacher_name');
 
     token = '';
     teacherName = '';
     activeId = null;
+
     location.reload();
 });
 
@@ -251,13 +320,26 @@ $('#sessionForm').addEventListener('submit', async event => {
             throw Error('Select both branch and year.');
         }
 
+        // Normalize year before sending it to the backend.
+        details.study_year = normalizeYear(details.study_year);
+
+        if (!details.study_year) {
+            throw Error('Please select a valid study year.');
+        }
+
         const data = await api('/teacher/sessions', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+                'Content-Type': 'application/json'
+            },
             body: JSON.stringify(details)
         });
 
-        msg($('#sessionMsg'), data.message || 'Class session created.');
+        msg(
+            $('#sessionMsg'),
+            data.message || 'Class session created.'
+        );
+
         event.target.reset();
 
         await load();
@@ -274,11 +356,17 @@ $('#passwordForm').addEventListener('submit', async event => {
     try {
         const data = await api('/auth/change-password', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+                'Content-Type': 'application/json'
+            },
             body: JSON.stringify(formObj(event.target))
         });
 
-        msg($('#passwordMsg'), data.message || 'Password changed.');
+        msg(
+            $('#passwordMsg'),
+            data.message || 'Password changed.'
+        );
+
         event.target.reset();
 
     } catch (error) {
@@ -289,7 +377,10 @@ $('#passwordForm').addEventListener('submit', async event => {
 // Start camera.
 $('#startCamera').addEventListener('click', async () => {
     try {
-        if (!activeId) throw Error('Select a class session first.');
+        if (!activeId) {
+            throw Error('Select a class session first.');
+        }
+
         if (stream) return;
 
         if (!navigator.mediaDevices?.getUserMedia) {
@@ -306,13 +397,17 @@ $('#startCamera').addEventListener('click', async () => {
         });
 
         $('#video').srcObject = stream;
+
         await $('#video').play();
 
         $('#scanMsg').textContent =
             'Camera started. Scanning every 2.2 seconds.';
 
         await scanFrame();
-        if (stream) timer = setInterval(scanFrame, 2200);
+
+        if (stream) {
+            timer = setInterval(scanFrame, 2200);
+        }
 
     } catch (error) {
         stopCamera();
@@ -320,7 +415,7 @@ $('#startCamera').addEventListener('click', async () => {
     }
 });
 
-// Scan all detected faces.
+// Scan detected faces.
 async function scanFrame() {
     if (!stream || busy || !activeId) return;
 
@@ -341,14 +436,19 @@ async function scanFrame() {
             canvas.toBlob(resolve, 'image/jpeg', 0.82);
         });
 
-        if (!blob) throw Error('Could not capture camera image.');
+        if (!blob) {
+            throw Error('Could not capture camera image.');
+        }
 
         const formData = new FormData();
         formData.append('image', blob, 'classroom.jpg');
 
         const data = await api(
             `/teacher/sessions/${activeId}/recognize`,
-            { method: 'POST', body: formData }
+            {
+                method: 'POST',
+                body: formData
+            }
         );
 
         if (data.status !== 'ok') {
@@ -359,11 +459,17 @@ async function scanFrame() {
 
         for (const result of (data.results || [])) {
             if (result.status === 'present') {
-                messages.push(`PRESENT: ${result.name} (${result.student_id})`);
+                messages.push(
+                    `PRESENT: ${result.name} (${result.student_id})`
+                );
             } else if (result.status === 'already_marked') {
-                messages.push(`ALREADY PRESENT: ${result.name} (${result.student_id})`);
+                messages.push(
+                    `ALREADY PRESENT: ${result.name} (${result.student_id})`
+                );
             } else if (result.status === 'already_absent') {
-                messages.push(`ALREADY ABSENT: ${result.name} (${result.student_id})`);
+                messages.push(
+                    `ALREADY ABSENT: ${result.name} (${result.student_id})`
+                );
             } else if (result.status === 'unknown') {
                 messages.push('Unknown face - not marked.');
             } else if (result.status === 'uncertain') {
@@ -377,10 +483,14 @@ async function scanFrame() {
             messages.push('No faces detected in this frame.');
         }
 
-        messages.push(`Detected faces: ${data.detected_faces ?? 0}`);
+        messages.push(
+            `Detected faces: ${data.detected_faces ?? 0}`
+        );
+
         messages.push(
             `Present: ${data.present_students ?? 0}/${data.total_students ?? 0}`
         );
+
         messages.push(
             `Students remaining: ${data.remaining_students ?? 0}`
         );
@@ -389,8 +499,12 @@ async function scanFrame() {
 
         await refreshAttendance();
 
-        if (data.total_students > 0 && data.remaining_students === 0) {
+        if (
+            data.total_students > 0 &&
+            data.remaining_students === 0
+        ) {
             stopCamera();
+
             $('#scanMsg').textContent =
                 'All students in this branch and year are marked Present. Camera stopped.';
         }
@@ -441,14 +555,18 @@ $('#markAbsent').addEventListener('click', async () => {
 
     if (!confirm(
         'Mark every student without a Present record as Absent for this session?'
-    )) return;
+    )) {
+        return;
+    }
 
     try {
         stopCamera();
 
         const data = await api(
             `/teacher/sessions/${activeId}/mark-remaining-absent`,
-            { method: 'POST' }
+            {
+                method: 'POST'
+            }
         );
 
         msg(
@@ -466,9 +584,14 @@ $('#markAbsent').addEventListener('click', async () => {
 // Download Excel report.
 $('#export').addEventListener('click', async () => {
     try {
-        if (!activeId) throw Error('Select a class session first.');
+        if (!activeId) {
+            throw Error('Select a class session first.');
+        }
 
-        const blob = await api(`/teacher/sessions/${activeId}/export`);
+        const blob = await api(
+            `/teacher/sessions/${activeId}/export`
+        );
+
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
 
