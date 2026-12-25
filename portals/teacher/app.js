@@ -1,12 +1,96 @@
 
 const $ = s => document.querySelector(s);
 
+/* ================= FACE DETECTION BOXES ================= */
+
+function drawFaceBoxes(results) {
+    const video = $("#video");
+    const overlay = $("#overlay");
+
+    if (!video || !overlay) return;
+
+    const ctx = overlay.getContext("2d");
+
+    if (!video.videoWidth || !video.videoHeight) {
+        ctx.clearRect(0, 0, overlay.width, overlay.height);
+        return;
+    }
+
+    if (
+        overlay.width !== video.videoWidth ||
+        overlay.height !== video.videoHeight
+    ) {
+        overlay.width = video.videoWidth;
+        overlay.height = video.videoHeight;
+    }
+
+    ctx.clearRect(0, 0, overlay.width, overlay.height);
+
+    const colors = {
+        present: "#22c55e",
+        already_marked: "#22c55e",
+        already_absent: "#f97316",
+        unknown: "#ef4444",
+        uncertain: "#eab308",
+        duplicate_face: "#3b82f6",
+        face_processing_error: "#f97316"
+    };
+
+    for (const item of (results || [])) {
+        if (!Array.isArray(item.bbox) || item.bbox.length < 4) {
+            continue;
+        }
+
+        const [x, y, width, height] = item.bbox;
+
+        if (![x, y, width, height].every(Number.isFinite)) {
+            continue;
+        }
+
+        const color = colors[item.status] || "#ffffff";
+
+        let label = item.name || item.student_id || "UNKNOWN";
+
+        if (item.status === "unknown") {
+            label = "UNKNOWN";
+        } else if (item.status === "uncertain") {
+            label = "UNCERTAIN";
+        } else if (item.status === "duplicate_face") {
+            label = "DUPLICATE";
+        } else if (item.status === "face_processing_error") {
+            label = "PROCESSING ERROR";
+        }
+
+        ctx.strokeStyle = color;
+        ctx.lineWidth = Math.max(3, overlay.width / 400);
+        ctx.strokeRect(x, y, width, height);
+
+        const fontSize = Math.max(16, overlay.width / 45);
+        ctx.font = `bold ${fontSize}px Arial`;
+
+        const textWidth = ctx.measureText(label).width;
+        const labelHeight = fontSize + 10;
+        const labelY = Math.max(0, y - labelHeight);
+
+        ctx.fillStyle = color;
+        ctx.fillRect(x, labelY, textWidth + 12, labelHeight);
+
+        ctx.fillStyle = "#ffffff";
+        ctx.fillText(label, x + 6, labelY + fontSize);
+    }
+}
+
+/* ================= GLOBAL VARIABLES ================= */
+
 let token = localStorage.getItem('teacher_token') || '';
 let teacherName = localStorage.getItem('teacher_name') || '';
+
 let activeId = null;
 let stream = null;
 let timer = null;
 let busy = false;
+
+/* ================= COMMON FUNCTIONS ================= */
 
 function escapeHTML(value) {
     return String(value ?? '').replace(/[&<>"']/g, char => ({
@@ -24,6 +108,7 @@ function formObj(form) {
 
 function msg(element, text, isError = false) {
     if (!element) return;
+
     element.textContent = text;
     element.className = isError ? 'msg error' : 'msg';
 }
@@ -40,6 +125,7 @@ async function api(path, options = {}) {
     });
 
     const contentType = response.headers.get('content-type') || '';
+
     const data = contentType.includes('application/json')
         ? await response.json()
         : null;
@@ -51,7 +137,8 @@ async function api(path, options = {}) {
     return data !== null ? data : response.blob();
 }
 
-// Convert database year values into the teacher dropdown values.
+/* ================= YEAR NORMALIZATION ================= */
+
 function normalizeYear(value) {
     const year = String(value ?? '').trim().toLowerCase();
 
@@ -60,14 +147,17 @@ function normalizeYear(value) {
         '1st': '1',
         '1st year': '1',
         'first year': '1',
+
         '2': '2',
         '2nd': '2',
         '2nd year': '2',
         'second year': '2',
+
         '3': '3',
         '3rd': '3',
         '3rd year': '3',
         'third year': '3',
+
         '4': '4',
         '4th': '4',
         '4th year': '4',
@@ -77,7 +167,8 @@ function normalizeYear(value) {
     return yearMap[year] || '';
 }
 
-// Load registered branches into the selector.
+/* ================= LOAD BRANCHES ================= */
+
 async function loadBranches() {
     const select = $('#branch');
 
@@ -88,7 +179,6 @@ async function loadBranches() {
         const data = await api('/teacher/branches');
         const branches = data.branches || [];
 
-        // Backend may return strings or RealDictCursor objects.
         const branchNames = [
             ...new Set(
                 branches
@@ -124,18 +214,23 @@ async function loadBranches() {
     }
 }
 
-// Load dashboard and sessions.
+/* ================= LOAD DASHBOARD ================= */
+
 async function load() {
     $('#login').classList.add('hidden');
     $('#dashboard').classList.remove('hidden');
     $('#logout').classList.remove('hidden');
+
     $('#teacherName').textContent = teacherName;
 
     await loadBranches();
 
     const data = await api('/teacher/sessions');
+
     renderSessions(data.sessions || []);
 }
+
+/* ================= RENDER SESSIONS ================= */
 
 function renderSessions(sessions) {
     if (!sessions.length) {
@@ -148,6 +243,7 @@ function renderSessions(sessions) {
         <div class="session">
             <div>
                 <b>${escapeHTML(session.subject)}</b><br>
+
                 <small>
                     Branch: ${escapeHTML(session.branch || '-')}
                     · Year: ${escapeHTML(session.study_year || '-')}
@@ -180,9 +276,11 @@ function renderSessions(sessions) {
     });
 }
 
-// Open selected session.
+/* ================= OPEN SESSION ================= */
+
 async function openSession(session) {
     stopCamera();
+
     activeId = Number(session.id);
 
     $('#scanner').classList.remove('hidden');
@@ -197,7 +295,8 @@ async function openSession(session) {
     $('#scanner').scrollIntoView({ behavior: 'smooth' });
 }
 
-// Load only students belonging to the selected session.
+/* ================= REFRESH ATTENDANCE ================= */
+
 async function refreshAttendance() {
     if (!activeId) return;
 
@@ -258,7 +357,8 @@ async function refreshAttendance() {
     `;
 }
 
-// Login.
+/* ================= LOGIN ================= */
+
 $('#loginForm').addEventListener('submit', async event => {
     event.preventDefault();
 
@@ -295,7 +395,8 @@ $('#loginForm').addEventListener('submit', async event => {
     }
 });
 
-// Logout.
+/* ================= LOGOUT ================= */
+
 $('#logout').addEventListener('click', () => {
     stopCamera();
 
@@ -309,7 +410,8 @@ $('#logout').addEventListener('click', () => {
     location.reload();
 });
 
-// Create session with Branch and Year.
+/* ================= CREATE SESSION ================= */
+
 $('#sessionForm').addEventListener('submit', async event => {
     event.preventDefault();
 
@@ -320,7 +422,6 @@ $('#sessionForm').addEventListener('submit', async event => {
             throw Error('Select both branch and year.');
         }
 
-        // Normalize year before sending it to the backend.
         details.study_year = normalizeYear(details.study_year);
 
         if (!details.study_year) {
@@ -349,7 +450,8 @@ $('#sessionForm').addEventListener('submit', async event => {
     }
 });
 
-// Change password.
+/* ================= CHANGE PASSWORD ================= */
+
 $('#passwordForm').addEventListener('submit', async event => {
     event.preventDefault();
 
@@ -374,7 +476,8 @@ $('#passwordForm').addEventListener('submit', async event => {
     }
 });
 
-// Start camera.
+/* ================= START CAMERA ================= */
+
 $('#startCamera').addEventListener('click', async () => {
     try {
         if (!activeId) {
@@ -415,7 +518,8 @@ $('#startCamera').addEventListener('click', async () => {
     }
 });
 
-// Scan detected faces.
+/* ================= SCAN AND RECOGNIZE ================= */
+
 async function scanFrame() {
     if (!stream || busy || !activeId) return;
 
@@ -441,6 +545,7 @@ async function scanFrame() {
         }
 
         const formData = new FormData();
+
         formData.append('image', blob, 'classroom.jpg');
 
         const data = await api(
@@ -455,6 +560,9 @@ async function scanFrame() {
             throw Error(data.message || 'Recognition failed.');
         }
 
+        // Draw face boxes using recognition response.
+        drawFaceBoxes(data.results || []);
+
         const messages = [];
 
         for (const result of (data.results || [])) {
@@ -462,18 +570,28 @@ async function scanFrame() {
                 messages.push(
                     `PRESENT: ${result.name} (${result.student_id})`
                 );
+
             } else if (result.status === 'already_marked') {
                 messages.push(
                     `ALREADY PRESENT: ${result.name} (${result.student_id})`
                 );
+
             } else if (result.status === 'already_absent') {
                 messages.push(
                     `ALREADY ABSENT: ${result.name} (${result.student_id})`
                 );
+
             } else if (result.status === 'unknown') {
                 messages.push('Unknown face - not marked.');
+
             } else if (result.status === 'uncertain') {
                 messages.push('Uncertain face match - not marked.');
+
+            } else if (result.status === 'duplicate_face') {
+                messages.push(
+                    `DUPLICATE FACE: ${result.name || 'Student'}`
+                );
+
             } else if (result.status === 'face_processing_error') {
                 messages.push('A face could not be processed.');
             }
@@ -517,7 +635,8 @@ async function scanFrame() {
     }
 }
 
-// Stop camera.
+/* ================= STOP CAMERA ================= */
+
 function stopCamera() {
     if (timer) {
         clearInterval(timer);
@@ -533,11 +652,19 @@ function stopCamera() {
         $('#video').pause();
         $('#video').srcObject = null;
     }
+
+    const overlay = $('#overlay');
+
+    if (overlay) {
+        const ctx = overlay.getContext('2d');
+        ctx.clearRect(0, 0, overlay.width, overlay.height);
+    }
 }
 
 $('#stopCamera').addEventListener('click', stopCamera);
 
-// Refresh attendance.
+/* ================= REFRESH ATTENDANCE BUTTON ================= */
+
 $('#refreshAttendance').addEventListener('click', async () => {
     try {
         await refreshAttendance();
@@ -546,7 +673,8 @@ $('#refreshAttendance').addEventListener('click', async () => {
     }
 });
 
-// Mark remaining students Absent.
+/* ================= MARK REMAINING ABSENT ================= */
+
 $('#markAbsent').addEventListener('click', async () => {
     if (!activeId) {
         msg($('#scanMsg'), 'Select a class session first.', true);
@@ -581,7 +709,8 @@ $('#markAbsent').addEventListener('click', async () => {
     }
 });
 
-// Download Excel report.
+/* ================= DOWNLOAD EXCEL ================= */
+
 $('#export').addEventListener('click', async () => {
     try {
         if (!activeId) {
@@ -609,7 +738,8 @@ $('#export').addEventListener('click', async () => {
     }
 });
 
-// Restore login.
+/* ================= RESTORE LOGIN ================= */
+
 if (token) {
     load().catch(error => {
         stopCamera();

@@ -140,8 +140,13 @@
                         <h3>Classroom Camera</h3>
                         <p class="muted">Allow camera access to start attendance.</p>
                     </div>
-                    <video id="video" autoplay playsinline muted></video>
-                    <canvas id="canvas" class="hidden"></canvas>
+                    <div class="video-wrap">
+    <video id="video" autoplay playsinline muted></video>
+    <canvas id="overlay"></canvas>
+</div>
+
+<!-- This hidden canvas is still used to capture images for recognition. -->
+<canvas id="canvas" class="hidden"></canvas>
                     <div class="row camera-controls">
                         <button type="button" id="startCamera" class="primary-btn">Start Camera</button>
                         <button type="button" id="stopCamera" class="danger">Stop Camera</button>

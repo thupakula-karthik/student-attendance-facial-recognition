@@ -1154,12 +1154,18 @@ def recognise_and_mark(session_id, image_bytes, teacher_id):
                 for r in cur.fetchall()
             }
 
+            
             claimed_this_frame = set()
 
             if faces is not None:
                 detected_count = len(faces)
 
                 for face in faces:
+                    bbox = [
+                        int(round(value))
+                        for value in face[:4]
+                    ]
+
                     try:
                         aligned = recognizer.alignCrop(image, face)
 
@@ -1195,7 +1201,10 @@ def recognise_and_mark(session_id, image_bytes, teacher_id):
                         )
 
                         if not ranked:
-                            results.append({"status": "unknown"})
+                            results.append({
+                                "status": "unknown",
+                                "bbox": bbox
+                            })
                             continue
 
                         best_id, best_score = ranked[0]
@@ -1207,7 +1216,8 @@ def recognise_and_mark(session_id, image_bytes, teacher_id):
                         if best_score < 0.363:
                             results.append({
                                 "status": "unknown",
-                                "score": round(best_score, 3)
+                                "score": round(best_score, 3),
+                                "bbox": bbox
                             })
                             continue
 
@@ -1217,7 +1227,8 @@ def recognise_and_mark(session_id, image_bytes, teacher_id):
                         ):
                             results.append({
                                 "status": "uncertain",
-                                "score": round(best_score, 3)
+                                "score": round(best_score, 3),
+                                "bbox": bbox
                             })
                             continue
 
@@ -1234,7 +1245,8 @@ def recognise_and_mark(session_id, image_bytes, teacher_id):
                             results.append({
                                 "status": "duplicate_face",
                                 "student_id": best_id,
-                                "name": student_name
+                                "name": student_name,
+                                "bbox": bbox
                             })
                             continue
 
@@ -1245,7 +1257,8 @@ def recognise_and_mark(session_id, image_bytes, teacher_id):
                                 "status": "already_marked",
                                 "student_id": best_id,
                                 "name": student_name,
-                                "score": round(best_score, 3)
+                                "score": round(best_score, 3),
+                                "bbox": bbox
                             })
                             continue
 
@@ -1254,7 +1267,8 @@ def recognise_and_mark(session_id, image_bytes, teacher_id):
                                 "status": "already_absent",
                                 "student_id": best_id,
                                 "name": student_name,
-                                "score": round(best_score, 3)
+                                "score": round(best_score, 3),
+                                "bbox": bbox
                             })
                             continue
 
@@ -1273,20 +1287,25 @@ def recognise_and_mark(session_id, image_bytes, teacher_id):
                                 "status": "present",
                                 "student_id": best_id,
                                 "name": student_name,
-                                "score": round(best_score, 3)
+                                "score": round(best_score, 3),
+                                "bbox": bbox
                             })
                         else:
                             results.append({
                                 "status": "already_marked",
                                 "student_id": best_id,
                                 "name": student_name,
-                                "score": round(best_score, 3)
+                                "score": round(best_score, 3),
+                                "bbox": bbox
                             })
 
                     except (cv2.error, ValueError):
                         results.append({
-                            "status": "face_processing_error"
+                            "status": "face_processing_error",
+                            "bbox": bbox
                         })
+
+
 
             # Count only students from this session's branch and year.
             cur.execute("""
@@ -1905,6 +1924,504 @@ def monthly_notifications():
             f"Monthly notification failed: {exc}",
             500
         )
+
+# =========================================================
+# MANAGEMENT: DELETE PARENT ACCOUNT SAFELY
+# =========================================================
+
+@app.delete("/management/parents/<int:parent_id>")
+@roles_required("management")
+def delete_parent(parent_id):
+    with db() as conn:
+        with conn.cursor() as cur:
+
+            cur.execute(
+                "SELECT id FROM parents WHERE id=%s FOR UPDATE",
+                (parent_id,)
+            )
+
+            if not cur.fetchone():
+                return json_error("Parent not found.", 404)
+
+            # Preserve student accounts and their attendance history.
+            cur.execute("""
+                UPDATE students
+                SET parent_id=NULL
+                WHERE parent_id=%s
+            """, (parent_id,))
+
+            # Remove notification references before deleting the parent.
+            cur.execute("""
+                DELETE FROM monthly_notifications
+                WHERE parent_id=%s
+            """, (parent_id,))
+
+            cur.execute("""
+                DELETE FROM parents
+                WHERE id=%s
+            """, (parent_id,))
+
+    return jsonify(
+        message="Parent account deleted. Student and attendance records preserved."
+    )
+
+
+# =========================================================
+# MANAGEMENT: STUDENT ATTENDANCE HISTORY
+# =========================================================
+
+@app.get("/management/students/<student_id>/attendance")
+@roles_required("management")
+def management_student_attendance(student_id):
+    with db() as conn:
+        with conn.cursor() as cur:
+
+            cur.execute("""
+                SELECT
+                    student_id,
+                    name,
+                    COALESCE(NULLIF(branch, ''), department) AS branch,
+                    study_year
+                FROM students
+                WHERE student_id=%s
+            """, (student_id,))
+
+            student = cur.fetchone()
+
+            if not student:
+                return json_error("Student not found.", 404)
+
+            cur.execute("""
+                SELECT
+                    cs.session_date,
+                    cs.subject,
+                    COALESCE(a.status, 'Absent') AS status
+                FROM class_sessions cs
+                LEFT JOIN attendance_records a
+                    ON a.session_id=cs.id
+                    AND a.student_id=%s
+                WHERE
+                    cs.branch=%s
+                    AND cs.study_year=%s
+                    AND cs.session_date <= CURRENT_DATE
+                ORDER BY cs.session_date DESC, cs.id DESC
+            """, (
+                student_id,
+                student["branch"],
+                student["study_year"]
+            ))
+
+            records = cur.fetchall()
+
+    for row in records:
+        row["session_date"] = str(row["session_date"])
+
+    total = len(records)
+    present = sum(1 for row in records if row["status"] == "Present")
+    absent = total - present
+
+    return jsonify(
+        student=student,
+        records=records,
+        total=total,
+        present=present,
+        absent=absent,
+        percentage=round(present * 100 / total, 2) if total else 0
+    )
+
+
+# =========================================================
+# MANAGEMENT: ATTENDANCE REPORT
+# =========================================================
+
+def management_report_filters():
+    start_date = request.args.get("start_date")
+    end_date = request.args.get("end_date")
+    branch = request.args.get("branch")
+    study_year = request.args.get("study_year")
+
+    try:
+        if start_date:
+            start_date = datetime.strptime(
+                start_date, "%Y-%m-%d"
+            ).date()
+
+        if end_date:
+            end_date = datetime.strptime(
+                end_date, "%Y-%m-%d"
+            ).date()
+
+    except ValueError:
+        raise ValueError("Dates must use YYYY-MM-DD format.")
+
+    if start_date and end_date and start_date > end_date:
+        raise ValueError("From Date cannot be after To Date.")
+
+    return start_date, end_date, branch, study_year
+
+
+def get_management_attendance_rows(cur, start_date, end_date, branch, study_year):
+    conditions = ["cs.session_date <= CURRENT_DATE"]
+    params = []
+
+    if start_date:
+        conditions.append("cs.session_date >= %s")
+        params.append(start_date)
+
+    if end_date:
+        conditions.append("cs.session_date <= %s")
+        params.append(end_date)
+
+    if branch:
+        conditions.append("COALESCE(NULLIF(TRIM(s.branch), ''), TRIM(s.department)) = %s")
+        params.append(branch)
+
+    if study_year:
+        conditions.append("TRIM(s.study_year) = %s")
+        params.append(study_year)
+
+    where_clause = " AND ".join(conditions)
+
+    cur.execute(f"""
+        SELECT
+            s.student_id,
+            s.name,
+            COALESCE(NULLIF(TRIM(s.branch), ''), TRIM(s.department)) AS branch,
+            s.study_year,
+            COUNT(DISTINCT cs.id) AS total,
+            COUNT(DISTINCT cs.id) FILTER (
+                WHERE a.status='Present'
+            ) AS present,
+            COUNT(DISTINCT cs.id) FILTER (
+                WHERE a.status='Absent' OR a.id IS NULL
+            ) AS absent
+        FROM students s
+        JOIN class_sessions cs
+            ON cs.branch=COALESCE(NULLIF(TRIM(s.branch), ''), TRIM(s.department))
+            AND cs.study_year=s.study_year
+        LEFT JOIN attendance_records a
+            ON a.session_id=cs.id
+            AND a.student_id=s.student_id
+        WHERE {where_clause}
+        GROUP BY
+            s.student_id,
+            s.name,
+            s.branch,
+            s.department,
+            s.study_year
+        ORDER BY branch, s.study_year, s.name
+    """, params)
+
+    rows = cur.fetchall()
+
+    result = []
+
+    for row in rows:
+        total = int(row["total"] or 0)
+        present = int(row["present"] or 0)
+        absent = int(row["absent"] or 0)
+
+        result.append({
+            **row,
+            "total": total,
+            "present": present,
+            "absent": absent,
+            "percentage": round(
+                present * 100 / total, 2
+            ) if total else 0
+        })
+
+    return result
+
+
+@app.get("/management/reports/attendance")
+@roles_required("management")
+def management_attendance_report():
+    try:
+        filters = management_report_filters()
+
+        with db() as conn:
+            with conn.cursor() as cur:
+                rows = get_management_attendance_rows(cur, *filters)
+
+                cur.execute("""
+                    SELECT COUNT(*) AS total
+                    FROM class_sessions
+                    WHERE session_date <= CURRENT_DATE
+                """)
+
+                total_sessions = int(cur.fetchone()["total"])
+
+        return jsonify(
+            records=rows,
+            total_students=len(rows),
+            total_sessions=total_sessions
+        )
+
+    except ValueError as exc:
+        return json_error(exc)
+
+
+# =========================================================
+# MANAGEMENT: ATTENDANCE EXCEL EXPORT
+# =========================================================
+
+@app.get("/management/reports/attendance/export")
+@roles_required("management")
+def management_attendance_export():
+    try:
+        filters = management_report_filters()
+
+        with db() as conn:
+            with conn.cursor() as cur:
+                rows = get_management_attendance_rows(cur, *filters)
+
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Attendance Summary"
+
+        ws.append([
+            "Student ID",
+            "Student Name",
+            "Branch",
+            "Year",
+            "Total Classes",
+            "Present",
+            "Absent",
+            "Attendance Percentage"
+        ])
+
+        for row in rows:
+            ws.append([
+                row["student_id"],
+                row["name"],
+                row["branch"],
+                row["study_year"],
+                row["total"],
+                row["present"],
+                row["absent"],
+                row["percentage"]
+            ])
+
+        output = io.BytesIO()
+        wb.save(output)
+        output.seek(0)
+
+        return send_file(
+            output,
+            as_attachment=True,
+            download_name="attendance_report.xlsx",
+            mimetype=(
+                "application/vnd.openxmlformats-officedocument."
+                "spreadsheetml.sheet"
+            )
+        )
+
+    except ValueError as exc:
+        return json_error(exc)
+
+
+# =========================================================
+# MANAGEMENT: BRANCH AND YEAR REPORT
+# =========================================================
+
+@app.get("/management/reports/branch-year")
+@roles_required("management")
+def management_branch_year_report():
+    with db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""
+                SELECT
+                    COALESCE(NULLIF(TRIM(s.branch), ''), TRIM(s.department)) AS branch,
+                    s.study_year,
+                    COUNT(DISTINCT s.student_id) AS students,
+                    COUNT(DISTINCT cs.id) AS total_sessions,
+                    COUNT(a.id) FILTER (
+                        WHERE a.status='Present'
+                    ) AS present,
+                    COUNT(a.id) FILTER (
+                        WHERE a.status='Absent'
+                    ) AS absent
+                FROM students s
+                LEFT JOIN class_sessions cs
+                    ON cs.branch=COALESCE(NULLIF(TRIM(s.branch), ''), TRIM(s.department))
+                    AND cs.study_year=s.study_year
+                    AND cs.session_date <= CURRENT_DATE
+                LEFT JOIN attendance_records a
+                    ON a.session_id=cs.id
+                    AND a.student_id=s.student_id
+                GROUP BY
+                    COALESCE(NULLIF(TRIM(s.branch), ''), TRIM(s.department)),
+                    s.study_year
+                ORDER BY branch, s.study_year
+            """)
+
+            rows = cur.fetchall()
+
+    result = []
+
+    for row in rows:
+        students = int(row["students"] or 0)
+        total_sessions = int(row["total_sessions"] or 0)
+        present = int(row["present"] or 0)
+        absent = int(row["absent"] or 0)
+
+        possible = students * total_sessions
+
+        result.append({
+            **row,
+            "students": students,
+            "total_sessions": total_sessions,
+            "present": present,
+            "absent": absent,
+            "percentage": round(
+                present * 100 / possible, 2
+            ) if possible else 0
+        })
+
+    return jsonify(records=result)
+
+
+# =========================================================
+# MANAGEMENT: BRANCH/YEAR EXCEL EXPORT
+# =========================================================
+
+@app.get("/management/reports/branch-year/export")
+@roles_required("management")
+def management_branch_year_export():
+    data = management_branch_year_report()
+
+    if isinstance(data, tuple):
+        return data
+
+    rows = data.get_json().get("records", [])
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Branch Year Report"
+
+    ws.append([
+        "Branch",
+        "Year",
+        "Students",
+        "Total Sessions",
+        "Present Records",
+        "Absent Records",
+        "Attendance Percentage"
+    ])
+
+    for row in rows:
+        ws.append([
+            row["branch"],
+            row["study_year"],
+            row["students"],
+            row["total_sessions"],
+            row["present"],
+            row["absent"],
+            row["percentage"]
+        ])
+
+    output = io.BytesIO()
+    wb.save(output)
+    output.seek(0)
+
+    return send_file(
+        output,
+        as_attachment=True,
+        download_name="branch_year_report.xlsx",
+        mimetype=(
+            "application/vnd.openxmlformats-officedocument."
+            "spreadsheetml.sheet"
+        )
+    )
+
+
+# =========================================================
+# MANAGEMENT: THREE CONSECUTIVE SCHEDULED CLASS-DAY ABSENCES
+# =========================================================
+
+@app.get("/management/absence-alerts")
+@roles_required("management")
+def management_absence_alerts():
+    with db() as conn:
+        with conn.cursor() as cur:
+
+            cur.execute("""
+                WITH recent_class_days AS (
+                    SELECT DISTINCT
+                        branch,
+                        study_year,
+                        session_date
+                    FROM class_sessions
+                    WHERE session_date <= CURRENT_DATE
+                    ORDER BY branch, study_year, session_date DESC
+                ),
+                ranked_days AS (
+                    SELECT
+                        branch,
+                        study_year,
+                        session_date,
+                        ROW_NUMBER() OVER (
+                            PARTITION BY branch, study_year
+                            ORDER BY session_date DESC
+                        ) AS day_rank
+                    FROM recent_class_days
+                ),
+                last_three AS (
+                    SELECT branch, study_year, session_date
+                    FROM ranked_days
+                    WHERE day_rank <= 3
+                )
+                SELECT
+                    s.student_id,
+                    s.name,
+                    COALESCE(NULLIF(TRIM(s.branch), ''), TRIM(s.department)) AS branch,
+                    s.study_year,
+                    p.name AS parent_name,
+                    p.mobile AS parent_mobile,
+                    ARRAY_AGG(
+                        TO_CHAR(d.session_date, 'YYYY-MM-DD')
+                        ORDER BY d.session_date
+                    ) AS missed_dates
+                FROM students s
+                JOIN last_three d
+                    ON d.branch=COALESCE(NULLIF(TRIM(s.branch), ''), TRIM(s.department))
+                    AND d.study_year=s.study_year
+                LEFT JOIN class_sessions cs
+                    ON cs.branch=d.branch
+                    AND cs.study_year=d.study_year
+                    AND cs.session_date=d.session_date
+                LEFT JOIN attendance_records a
+                    ON a.session_id=cs.id
+                    AND a.student_id=s.student_id
+                LEFT JOIN parents p ON p.id=s.parent_id
+                GROUP BY
+                    s.student_id,
+                    s.name,
+                    s.branch,
+                    s.department,
+                    s.study_year,
+                    p.name,
+                    p.mobile
+                HAVING
+                    COUNT(DISTINCT d.session_date)=3
+                    AND COUNT(DISTINCT d.session_date) FILTER (
+                        WHERE a.status='Present'
+                    )=0
+                ORDER BY branch, s.study_year, s.name
+            """)
+
+            rows = cur.fetchall()
+
+    result = []
+
+    for row in rows:
+        result.append({
+            **row,
+            "missed_dates": list(row["missed_dates"] or [])
+        })
+
+    return jsonify(alerts=result)
 
 
 # =========================================================
